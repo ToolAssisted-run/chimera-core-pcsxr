@@ -255,7 +255,7 @@ if [ -x "$test_pkgs" ]; then
 	fi
 fi
 if [ -f "$chimera_root/tools/check-core-texts.py" ]; then
-	if python3 "$chimera_root/tools/check-core-texts.py" "$root" > "$work/texts.log" 2>&1; then
+	if python3 "$chimera_root/tools/check-core-texts.py" "$wb" > "$work/texts.log" 2>&1; then
 		report "contract:texts" PASS "$(cat "$work/texts.log")"
 	else
 		report "contract:texts" FAIL "$(head -1 "$work/texts.log")"
