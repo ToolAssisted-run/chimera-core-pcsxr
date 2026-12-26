@@ -1,0 +1,39 @@
+{
+  "slots": [
+    {
+      "id": "disc",
+      "title": "slot.disc",
+      "min": 1,
+      "max": 8,
+      "formats": [
+        "cue",
+        "bin",
+        "img",
+        "iso",
+        "pbp",
+        "cbn",
+        "cbin",
+        "ecm",
+        "exe",
+        "psexe",
+        "ps-exe",
+        "cpe"
+      ],
+      "help": "slot.disc.help"
+    },
+    {
+      "id": "savedata",
+      "title": "slot.savedata",
+      "min": 0,
+      "max": 2,
+      "formats": [
+        "mcd",
+        "mcr",
+        "mem",
+        "vgs",
+        "gme"
+      ],
+      "help": "slot.savedata.help"
+    }
+  ]
+}

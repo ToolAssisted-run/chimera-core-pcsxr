@@ -1,0 +1,500 @@
+diff --git a/libpcsxcore/cdriso.c b/libpcsxcore/cdriso.c
+index 4d6c3370..ad5374cc 100644
+--- a/libpcsxcore/cdriso.c
++++ b/libpcsxcore/cdriso.c
+@@ -37,6 +37,10 @@
+ #endif
+ #include <zlib.h>
+ 
++#ifdef PCSXR_CHIMERA
++extern void pcsxr_notify_drive_activity(void);
++#endif
++
+ #ifdef ENABLE_CCDDA
+ #include "libavcodec/avcodec.h"
+ #include "libavutil/mathematics.h"
+@@ -439,7 +443,7 @@ static int parsetoc(const char *isofile) {
+ 	if ((ptr = strrchr(filename, '/')) == NULL)
+ 		ptr = strrchr(filename, '\\');
+ 	if (ptr == NULL)
+-		*ptr = 0;
++		filename[0] = 0;
+ 	else
+ 		*(ptr + 1) = 0;
+ 
+@@ -564,14 +568,18 @@ static int parsecue(const char *isofile) {
+ 	// copy name of the iso and change extension from .bin to .cue
+ 	strncpy(cuename, isofile, sizeof(cuename));
+ 	cuename[MAXPATHLEN - 1] = '\0';
+-	if (strlen(cuename) >= 4) {
++	if (strlen(cuename) >= 4 && strcasecmp(cuename + strlen(cuename) - 4, ".cue") == 0) {
++		fi = fopen(cuename, "r");
++	}
++	else if (strlen(cuename) >= 4) {
+ 		strcpy(cuename + strlen(cuename) - 4, ".cue");
++		fi = fopen(cuename, "r");
+ 	}
+ 	else {
+ 		return -1;
+ 	}
+ 
+-	if ((fi = fopen(cuename, "r")) == NULL) {
++	if (fi == NULL) {
+ 		return -1;
+ 	}
+ 
+@@ -686,11 +694,12 @@ static int parsecue(const char *isofile) {
+ 			pregapOffset = -1; // mark to fill track start_offset
+ 		}
+ 		else if (!strcmp(token, "FILE")) {
++			const char *opened_path = tmpb;
+ 			t = sscanf(linebuf, " FILE \"%255[^\"]\"", tmpb);
+ 			if (t != 1)
+ 				sscanf(linebuf, " FILE %255s", tmpb);
+ 
+-			// absolute path?
++			// absolute or mounted-basename path?
+ 			ti[numtracks + 1].handle = fopen(tmpb, "rb");
+ 			if (ti[numtracks + 1].handle == NULL) {
+ 				// relative to .cue?
+@@ -703,6 +712,7 @@ static int parsecue(const char *isofile) {
+ 					tmp = tmpb;
+ 				strncpy(incue_fname, tmp, incue_max_len);
+ 				ti[numtracks + 1].handle = fopen(filepath, "rb");
++				opened_path = filepath;
+ 			}
+ 
+ 			// update global offset if this is not first file in this .cue
+@@ -722,11 +732,11 @@ static int parsecue(const char *isofile) {
+ 			file_len = ftell(ti[numtracks + 1].handle) / CD_FRAMESIZE_RAW;
+ 
+ 			if (numtracks == 0 && strlen(isofile) >= 4 &&
+-				strcmp(isofile + strlen(isofile) - 4, ".cue") == 0)
++				strcasecmp(isofile + strlen(isofile) - 4, ".cue") == 0)
+ 			{
+ 				// user selected .cue as image file, use its data track instead
+ 				fclose(cdHandle);
+-				cdHandle = fopen(filepath, "rb");
++				cdHandle = fopen(opened_path, "rb");
+ 			}
+ 		}
+ 	}
+@@ -1990,6 +2000,9 @@ static long CALLBACK ISOreadTrack(unsigned char *time) {
+ 	ret = cdimg_read_func(cdHandle, 0, cdbuffer, sector);
+ 	if (ret < 0)
+ 		return -1;
++#ifdef PCSXR_CHIMERA
++	pcsxr_notify_drive_activity();
++#endif
+ 
+ 	if (subHandle != NULL) {
+ 		fseek(subHandle, sector * SUB_FRAMESIZE, SEEK_SET);
+@@ -2087,6 +2100,9 @@ long CALLBACK ISOreadCDDA(unsigned char m, unsigned char s, unsigned char f, uns
+ 		memset(buffer, 0, CD_FRAMESIZE_RAW);
+ 		return -1;
+ 	}
++#ifdef PCSXR_CHIMERA
++	pcsxr_notify_drive_activity();
++#endif
+ 
+ 	if (Config.Cdda == CDDA_ENABLED_BE || cddaBigEndian) {
+ 		int i;
+diff --git a/libpcsxcore/misc.c b/libpcsxcore/misc.c
+index 3c3eb318..9754c3f1 100644
+--- a/libpcsxcore/misc.c
++++ b/libpcsxcore/misc.c
+@@ -240,8 +240,8 @@ int LoadCdromFile(const char *filename, EXE_HEADER *head) {
+ 		// Some games omit backslash (NFS4)
+ 		if (sscanf(filename, "cdrom:%255s", exename) <= 0)
+ 		{
+-			SysPrintf("LoadCdromFile: EXE NAME PARSING ERROR (%s (%u))\n", filename, strlen(filename));
+-			exit (1);
++			SysPrintf("LoadCdromFile: EXE NAME PARSING ERROR (%s (%u))\n", filename, (unsigned)strlen(filename));
++			return -1;
+ 		}
+ 	}
+ 
+diff --git a/libpcsxcore/pgxp_mem.c b/libpcsxcore/pgxp_mem.c
+index 6e632310..2b573da5 100644
+--- a/libpcsxcore/pgxp_mem.c
++++ b/libpcsxcore/pgxp_mem.c
+@@ -3,7 +3,12 @@
+ #include "pgxp_gte.h"
+ #include "pgxp_value.h"
+ 
++#ifdef PCSXR_HEADLESS
++static PGXP_value *Mem = NULL;
++static const size_t kPgxpMemCount = 3 * 2048 * 1024 / 4;
++#else
+ PGXP_value Mem[3 * 2048 * 1024 / 4];		// mirror 2MB in 32-bit words * 3
++#endif
+ const u32 UserMemOffset = 0;
+ const u32 ScratchOffset = 2048 * 1024 / 4;
+ const u32 RegisterOffset = 2 * 2048 * 1024 / 4;
+@@ -11,11 +16,24 @@ const u32 InvalidAddress = 3 * 2048 * 1024 / 4;
+ 
+ void PGXP_InitMem()
+ {
++#ifdef PCSXR_HEADLESS
++	if (Config.PGXP_Mode == 0)
++		return;
++	if (!Mem)
++		Mem = (PGXP_value *)calloc(kPgxpMemCount, sizeof(PGXP_value));
++	else
++		memset(Mem, 0, kPgxpMemCount * sizeof(PGXP_value));
++#else
+ 	memset(Mem, 0, sizeof(Mem));
++#endif
+ }
+ 
+ void PGXP_Init()
+ {
++#ifdef PCSXR_HEADLESS
++	if (Config.PGXP_Mode == 0)
++		return;
++#endif
+ 	PGXP_InitMem();
+ 	PGXP_InitCPU();
+ 	PGXP_InitGTE();
+@@ -114,6 +132,10 @@ u32 PGXP_ConvertAddress(u32 addr)
+ 
+ PGXP_value* GetPtr(u32 addr)
+ {
++#ifdef PCSXR_HEADLESS
++	if (!Mem)
++		return NULL;
++#endif
+ 	addr = PGXP_ConvertAddress(addr);
+ 
+ 	if (addr != InvalidAddress)
+diff --git a/libpcsxcore/plugins.c b/libpcsxcore/plugins.c
+index a1175e48..72cbc88f 100644
+--- a/libpcsxcore/plugins.c
++++ b/libpcsxcore/plugins.c
+@@ -287,7 +287,11 @@ long CALLBACK CDR__play(unsigned char *sector) { return 0; }
+ long CALLBACK CDR__stop(void) { return 0; }
+ 
+ long CALLBACK CDR__getStatus(struct CdrStat *stat) {
++#ifdef PCSXR_CHIMERA
++	if (cdOpenCaseTime < 0)
++#else
+ 	if (cdOpenCaseTime < 0 || cdOpenCaseTime > (s64)time(NULL))
++#endif
+ 		stat->Status = 0x10;
+ 	else
+ 		stat->Status = 0;
+@@ -743,6 +747,7 @@ void CALLBACK clearDynarec(void) {
+ 	psxCpu->Reset();
+ }
+ 
++#ifndef PCSXR_STATIC_PLUGINS
+ int LoadPlugins() {
+ 	long ret;
+ 	char Plugin[MAXPATHLEN];
+@@ -839,6 +844,7 @@ void ReleasePlugins() {
+ 	}
+ #endif
+ }
++#endif /* !PCSXR_STATIC_PLUGINS */
+ 
+ void SetIsoFile(const char *filename) {
+ 	if (filename == NULL) {
+diff --git a/libpcsxcore/psxinterpreter.c b/libpcsxcore/psxinterpreter.c
+index a4f38e6d..e759b21f 100644
+--- a/libpcsxcore/psxinterpreter.c
++++ b/libpcsxcore/psxinterpreter.c
+@@ -29,6 +29,11 @@
+ #include "pgxp_cpu.h"
+ #include "pgxp_gte.h"
+ 
++#ifdef PCSXR_CHIMERA
++extern int pcsxr_mem_watch_active;
++extern void pcsxr_mem_watch_exec(u32 pc);
++#endif
++
+ static int branch = 0;
+ static int branch2 = 0;
+ static u32 branchPC;
+@@ -1205,6 +1210,9 @@ static inline void execI() {
+ 	debugI();
+ 
+ 	if (Config.Debug) ProcessDebug();
++#ifdef PCSXR_CHIMERA
++	if (pcsxr_mem_watch_active) pcsxr_mem_watch_exec(psxRegs.pc);
++#endif
+ 
+ 	psxRegs.pc += 4;
+ 	psxRegs.cycle += BIAS;
+diff --git a/libpcsxcore/psxmem.c b/libpcsxcore/psxmem.c
+index f8013886..51f0d227 100644
+--- a/libpcsxcore/psxmem.c
++++ b/libpcsxcore/psxmem.c
+@@ -30,6 +30,12 @@
+ #define MAP_ANONYMOUS MAP_ANON
+ #endif
+ 
++#ifdef PCSXR_CHIMERA
++extern int pcsxr_mem_watch_active;
++extern u32 pcsxr_mem_watch_read(u32 addr, u32 val, int size);
++extern u32 pcsxr_mem_watch_write(u32 addr, u32 val, int size);
++#endif
++
+ s8 *psxM = NULL; // Kernel & User Memory (2 Meg)
+ s8 *psxP = NULL; // Parallel Port (64K)
+ s8 *psxR = NULL; // BIOS ROM (512K)
+@@ -114,12 +120,19 @@ void psxMemReset() {
+ 
+ 	// Load BIOS
+ 	if (strcmp(Config.Bios, "HLE") != 0) {
++#ifdef PCSXR_CHIMERA
++		if (Config.BiosDir[0] != '\0')
++			snprintf(bios, sizeof(bios), "%s/%s", Config.BiosDir, Config.Bios);
++		else
++			snprintf(bios, sizeof(bios), "%s", Config.Bios);
++#else
+ 	   //AppPath's priority is high.
+ 		const char* apppath = GetAppPath();
+ 		if( strlen(apppath) > 0 )
+ 			strcat( strcat( strcat( bios, GetAppPath() ), "bios\\"), Config.Bios );
+ 		else
+ 			sprintf(bios, "%s/%s", Config.BiosDir, Config.Bios);
++#endif
+ 
+ 		f = fopen(bios, "rb");
+ 		if (f == NULL) {
+@@ -162,9 +175,15 @@ u8 psxMemRead8(u32 mem) {
+ 	} else {
+ 		p = (char *)(psxMemRLUT[t]);
+ 		if (p != NULL) {
++			u8 val;
+ 			if (Config.Debug)
+ 				DebugCheckBP((mem & 0xffffff) | 0x80000000, BR1);
+-			return *(u8 *)(p + (mem & 0xffff));
++			val = *(u8 *)(p + (mem & 0xffff));
++#ifdef PCSXR_CHIMERA
++			if (pcsxr_mem_watch_active)
++				val = (u8)pcsxr_mem_watch_read(mem, val, 1);
++#endif
++			return val;
+ 		} else {
+ #ifdef PSXMEM_LOG
+ 			PSXMEM_LOG("err lb %8.8lx\n", mem);
+@@ -191,9 +210,15 @@ u16 psxMemRead16(u32 mem) {
+ 	} else {
+ 		p = (char *)(psxMemRLUT[t]);
+ 		if (p != NULL) {
++			u16 val;
+ 			if (Config.Debug)
+ 				DebugCheckBP((mem & 0xffffff) | 0x80000000, BR2);
+-			return SWAPu16(*(u16 *)(p + (mem & 0xffff)));
++			val = SWAPu16(*(u16 *)(p + (mem & 0xffff)));
++#ifdef PCSXR_CHIMERA
++			if (pcsxr_mem_watch_active)
++				val = (u16)pcsxr_mem_watch_read(mem, val, 2);
++#endif
++			return val;
+ 		} else {
+ #ifdef PSXMEM_LOG
+ 			PSXMEM_LOG("err lh %8.8lx\n", mem);
+@@ -220,9 +245,15 @@ u32 psxMemRead32(u32 mem) {
+ 	} else {
+ 		p = (char *)(psxMemRLUT[t]);
+ 		if (p != NULL) {
++			u32 val;
+ 			if (Config.Debug)
+ 				DebugCheckBP((mem & 0xffffff) | 0x80000000, BR4);
+-			return SWAPu32(*(u32 *)(p + (mem & 0xffff)));
++			val = SWAPu32(*(u32 *)(p + (mem & 0xffff)));
++#ifdef PCSXR_CHIMERA
++			if (pcsxr_mem_watch_active)
++				val = pcsxr_mem_watch_read(mem, val, 4);
++#endif
++			return val;
+ 		} else {
+ #ifdef PSXMEM_LOG
+ 			if (writeok) { PSXMEM_LOG("err lw %8.8lx\n", mem); }
+@@ -251,6 +282,10 @@ void psxMemWrite8(u32 mem, u8 value) {
+ 		if (p != NULL) {
+ 			if (Config.Debug)
+ 				DebugCheckBP((mem & 0xffffff) | 0x80000000, BW1);
++#ifdef PCSXR_CHIMERA
++			if (pcsxr_mem_watch_active)
++				value = (u8)pcsxr_mem_watch_write(mem, value, 1);
++#endif
+ 			*(u8 *)(p + (mem & 0xffff)) = value;
+ #ifdef PSXREC
+ 			psxCpu->Clear((mem & (~3)), 1);
+@@ -282,6 +317,10 @@ void psxMemWrite16(u32 mem, u16 value) {
+ 		if (p != NULL) {
+ 			if (Config.Debug)
+ 				DebugCheckBP((mem & 0xffffff) | 0x80000000, BW2);
++#ifdef PCSXR_CHIMERA
++			if (pcsxr_mem_watch_active)
++				value = (u16)pcsxr_mem_watch_write(mem, value, 2);
++#endif
+ 			*(u16 *)(p + (mem & 0xffff)) = SWAPu16(value);
+ #ifdef PSXREC
+ 			psxCpu->Clear((mem & (~3)), 1);
+@@ -314,6 +353,10 @@ void psxMemWrite32(u32 mem, u32 value) {
+ 		if (p != NULL) {
+ 			if (Config.Debug)
+ 				DebugCheckBP((mem & 0xffffff) | 0x80000000, BW4);
++#ifdef PCSXR_CHIMERA
++			if (pcsxr_mem_watch_active)
++				value = pcsxr_mem_watch_write(mem, value, 4);
++#endif
+ 			*(u32 *)(p + (mem & 0xffff)) = SWAPu32(value);
+ #ifdef PSXREC
+ 			psxCpu->Clear(mem, 1);
+diff --git a/libpcsxcore/r3000a.c b/libpcsxcore/r3000a.c
+index fd0a2414..affad3dc 100644
+--- a/libpcsxcore/r3000a.c
++++ b/libpcsxcore/r3000a.c
+@@ -32,7 +32,11 @@ R3000Acpu *psxCpu = NULL;
+ psxRegisters psxRegs;
+ 
+ int psxInit() {
++#ifdef PCSXR_CHIMERA
++	SysPrintf(_("Running PCSXR Version %s.\n"), PACKAGE_VERSION);
++#else
+ 	SysPrintf(_("Running PCSXR Version %s (%s).\n"), PACKAGE_VERSION, __DATE__);
++#endif
+ 
+ #ifdef PSXREC
+ 	if (Config.Cpu == CPU_INTERPRETER) {
+@@ -273,8 +277,14 @@ void psxJumpTest() {
+ }
+ 
+ void psxExecuteBios() {
++#ifdef PCSXR_CHIMERA
++	u32 max_blocks = 2000000;
++	while (psxRegs.pc != 0x80030000 && --max_blocks)
++		psxCpu->ExecuteBlock();
++#else
+ 	while (psxRegs.pc != 0x80030000)
+ 		psxCpu->ExecuteBlock();
++#endif
+ }
+ 
+ void psxSetPGXPMode(u32 pgxpMode)
+diff --git a/libpcsxcore/sio.c b/libpcsxcore/sio.c
+index 76742352..2ff33540 100644
+--- a/libpcsxcore/sio.c
++++ b/libpcsxcore/sio.c
+@@ -881,6 +881,32 @@ void sioInterrupt() {
+ #endif
+ }
+ 
++#ifdef PCSXR_CHIMERA
++static void pcsxr_format_mcd(char *data) {
++	int i;
++	memset(data, 0, MCD_SIZE);
++	data[0] = 'M';
++	data[1] = 'C';
++	data[127] = 0x0e;
++	for (i = 0; i < 15; i++) {
++		char *blk = data + (i + 1) * 128;
++		blk[0] = (char)0xa0;
++		blk[8] = (char)0xff;
++		blk[9] = (char)0xff;
++		blk[127] = (char)0xa0;
++	}
++	for (i = 0; i < 20; i++) {
++		char *blk = data + (16 + i) * 128;
++		blk[0] = (char)0xff;
++		blk[1] = (char)0xff;
++		blk[2] = (char)0xff;
++		blk[3] = (char)0xff;
++		blk[8] = (char)0xff;
++		blk[9] = (char)0xff;
++	}
++}
++#endif
++
+ void LoadMcd(int mcd, char *str) {
+ 	FILE *f;
+ 	char *data = NULL;
+@@ -895,6 +921,27 @@ void LoadMcd(int mcd, char *str) {
+ 		return;
+ 	}
+ 
++#ifdef PCSXR_CHIMERA
++	f = fopen(str, "rb");
++	if (f == NULL) {
++		pcsxr_format_mcd(data);
++	} else {
++		long fsize = 0;
++		fseek(f, 0, SEEK_END);
++		fsize = ftell(f);
++		fseek(f, 0, SEEK_SET);
++		if (fsize == MCD_SIZE + 64)
++			fseek(f, 64, SEEK_SET);
++		else if (fsize == MCD_SIZE + 3904)
++			fseek(f, 3904, SEEK_SET);
++		memset(data, 0, MCD_SIZE);
++		fread(data, 1, MCD_SIZE, f);
++		fclose(f);
++	}
++	cardh[1] |= MCDST_CHANGED;
++	return;
++#endif
++
+ 	//Getting full application path.
+ 	memmove(filepath, apppath, strlen(apppath));
+ 	strcat(filepath, str);
+@@ -942,6 +989,13 @@ void LoadMcds(char *mcd1, char *mcd2) {
+ }
+ 
+ void SaveMcd(char *mcd, char *data, uint32_t adr, int size) {
++#ifdef PCSXR_CHIMERA
++	(void)mcd;
++	(void)data;
++	(void)adr;
++	(void)size;
++	return;
++#else
+ 	FILE *f;
+ 
+ 	f = fopen(mcd, "r+b");
+@@ -974,6 +1028,7 @@ void SaveMcd(char *mcd, char *data, uint32_t adr, int size) {
+ #endif
+ 
+ 	ConvertMcd(mcd, data);
++#endif
+ }
+ 
+ void CreateMcd(char *mcd) {
+@@ -1310,9 +1365,12 @@ int sioFreeze(gzFile f, int Mode) {
+ 
+ void LoadDongle( char *str )
+ {
+-	FILE *f;
+-	
++	FILE *f = NULL;
++#ifndef PCSXR_CHIMERA
+ 	f = fopen(str, "r+b");
++#else
++	(void)str;
++#endif
+ 	if (f != NULL) {
+ 		fread( DongleData, 1, DONGLE_SIZE, f );
+ 		fclose( f );
+@@ -1346,6 +1404,10 @@ void LoadDongle( char *str )
+ 
+ void SaveDongle( char *str )
+ {
++#ifdef PCSXR_CHIMERA
++	(void)str;
++	return;
++#else
+ 	FILE *f;
+ 	
+ 	f = fopen(str, "wb");
+@@ -1353,6 +1415,7 @@ void SaveDongle( char *str )
+ 		fwrite( DongleData, 1, DONGLE_SIZE, f );
+ 		fclose( f );
+ 	}
++#endif
+ }
+ 
+ void CALLBACK SIO1irq(void) {

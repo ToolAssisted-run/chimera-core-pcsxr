@@ -1,0 +1,3 @@
+[submodule "extern/pcsxr"]
+	path = extern/pcsxr
+	url = https://github.com/loathingKernel/pcsxr.git

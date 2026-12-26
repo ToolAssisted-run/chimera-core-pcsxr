@@ -1,0 +1,5 @@
+build/
+waterbox/tests/work/
+*.chimeraCore
+__pycache__/
+*.pyc

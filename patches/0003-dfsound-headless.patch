@@ -1,0 +1,118 @@
+diff --git a/plugins/dfsound/spu.c b/plugins/dfsound/spu.c
+index 7eecce14..3f191b5c 100644
+--- a/plugins/dfsound/spu.c
++++ b/plugins/dfsound/spu.c
+@@ -133,7 +133,7 @@ HWND    hWMain=0;                                      // window handle
+ HWND    hWDebug=0;
+ HWND    hWRecord=0;
+ static HANDLE   hMainThread;
+-#else
++#elif !defined(PCSXR_HEADLESS)
+ static pthread_t thread = (pthread_t)-1;               // thread id (linux)
+ #endif
+ 
+@@ -1078,6 +1078,12 @@ static void *MAINThread(void *arg)
+   // feed the sound
+   // latency = 25 ms (less pops, crackles, smoother)
+ 
++#ifdef PCSXR_HEADLESS
++	SoundFeedStreamData((unsigned char *)pSpuBuffer,
++	                    ((unsigned char *)pS) - ((unsigned char *)pSpuBuffer));
++	pS = (short *)pSpuBuffer;
++	iCycle = 0;
++#else
+ 	//if(iCycle++>=20)
+ 	iCycle += APU_CYCLES_UPDATE;
+ 	if(iCycle > 44000/1000*LATENCY + 100*LATENCY/1000)
+@@ -1087,6 +1093,7 @@ static void *MAINThread(void *arg)
+     pS = (short *)pSpuBuffer;
+     iCycle = 0;
+    }
++#endif
+ 
+ 
+ 	if( iUseTimer == 2 )
+@@ -1227,7 +1234,7 @@ void SetupTimer(void)
+                      THREAD_PRIORITY_HIGHEST);
+   }
+ 
+-#else
++#elif !defined(PCSXR_HEADLESS)
+ 
+  if(!iUseTimer)                                        // linux: use thread
+   {
+@@ -1251,7 +1258,7 @@ void RemoveTimer(void)
+   }
+  if(iUseTimer==1) timeEndPeriod(1);                    // windows timer? stop it
+ 
+-#else
++#elif !defined(PCSXR_HEADLESS)
+  if(!iUseTimer)                                        // linux tread?
+   {
+    int i=0;
+@@ -1435,7 +1442,7 @@ long CALLBACK SPUconfigure(void)
+            GetActiveWindow(),(DLGPROC)DSoundDlgProc);
+ #elif defined (_MACOSX)
+  return DoConfiguration();
+-#else
++#elif !defined(PCSXR_HEADLESS)
+  StartCfgTool("configure");
+ #endif
+ 
+@@ -1450,7 +1457,7 @@ void CALLBACK SPUabout(void)
+            GetActiveWindow(),(DLGPROC)AboutDlgProc);
+ #elif defined (_MACOSX)
+  DoAbout();
+-#else
++#elif !defined(PCSXR_HEADLESS)
+  StartCfgTool("about");
+ #endif
+ }
+diff --git a/plugins/dfsound/stdafx.h b/plugins/dfsound/stdafx.h
+index 37c4f539..b9adbb7f 100644
+--- a/plugins/dfsound/stdafx.h
++++ b/plugins/dfsound/stdafx.h
+@@ -40,17 +40,25 @@
+ #endif
+ #include <stdio.h>
+ #include <stdlib.h>
++#ifndef PCSXR_HEADLESS
+ #include <sys/ioctl.h>
++#endif
+ #include <unistd.h>
+ #include <fcntl.h>
+ #ifdef USEOSS
+ #include <sys/soundcard.h>
+ #endif
+ #include <unistd.h>
++#ifndef PCSXR_HEADLESS
+ #include <pthread.h>
+ #define RRand(range) (random()%range)  
++#else
++#define RRand(range) (rand()%range)
++#endif
+ #include <string.h> 
++#ifndef PCSXR_HEADLESS
+ #include <sys/time.h>  
++#endif
+ #include <math.h>  
+ 
+ #undef CALLBACK
+diff --git a/plugins/dfsound/xa.c b/plugins/dfsound/xa.c
+index 21664fd0..233519c0 100644
+--- a/plugins/dfsound/xa.c
++++ b/plugins/dfsound/xa.c
+@@ -249,9 +249,13 @@ static INLINE void MixXA(void)
+ 
+ unsigned long timeGetTime_spu()
+ {
++#ifdef PCSXR_HEADLESS
++ return 0;
++#else
+  struct timeval tv;
+  gettimeofday(&tv, 0);                                 // well, maybe there are better ways
+  return tv.tv_sec * 1000 + tv.tv_usec/1000;            // to do that, but at least it works
++#endif
+ }
+ 
+ #endif

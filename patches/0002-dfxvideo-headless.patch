@@ -1,0 +1,105 @@
+diff --git a/plugins/dfxvideo/externals.h b/plugins/dfxvideo/externals.h
+index d168336f..40250a5c 100644
+--- a/plugins/dfxvideo/externals.h
++++ b/plugins/dfxvideo/externals.h
+@@ -94,12 +94,14 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef PCSXR_HEADLESS
+ #include <sys/time.h>
+ #ifndef _MACGL
+ #include <X11/Xlib.h>
+ #include <X11/Xutil.h>
+ #include <X11/cursorfont.h>
+ #endif
++#endif
+ #include <math.h>
+ #include <stdint.h>
+ 
+diff --git a/plugins/dfxvideo/gpu.c b/plugins/dfxvideo/gpu.c
+index 2ee92e78..9ee23882 100644
+--- a/plugins/dfxvideo/gpu.c
++++ b/plugins/dfxvideo/gpu.c
+@@ -205,6 +205,14 @@ BOOL FreeKernel32(void)
+ // some misc external display funcs
+ ////////////////////////////////////////////////////////////////////////
+ 
++#ifdef PCSXR_HEADLESS
++void CALLBACK GPUdisplayText(char * pText)
++{
++ if(!pText) {szDebugText[0]=0;return;}
++ if(strlen(pText)>511) return;
++ strcpy(szDebugText,pText);
++}
++#else
+ #include <time.h>
+ time_t tStart;
+ 
+@@ -215,6 +223,7 @@ void CALLBACK GPUdisplayText(char * pText)             // some debug func
+  time(&tStart);
+  strcpy(szDebugText,pText);
+ }
++#endif
+ 
+ ////////////////////////////////////////////////////////////////////////
+ 
+@@ -310,6 +319,11 @@ char * pGetConfigInfos(int iCfg)
+  return pB;
+ }
+ 
++#ifdef PCSXR_HEADLESS
++void CALLBACK GPUmakeSnapshot(void)
++{
++}
++#else
+ static void DoTextSnapShot(int iNum)
+ {
+  FILE *txtfile;
+@@ -426,6 +440,7 @@ void CALLBACK GPUmakeSnapshot(void)
+ 
+  DoTextSnapShot(snapshotnr);
+ }
++#endif /* !PCSXR_HEADLESS */
+ 
+ ////////////////////////////////////////////////////////////////////////
+ // INIT, will be called after lib load... well, just do some var init...
+@@ -813,7 +828,7 @@ void ChangeWindowMode(void)                            // TOGGLE FULLSCREEN - WI
+  bDoVSyncUpdate=TRUE;
+ }
+ 
+-#elif !defined (_MACGL)
++#elif !defined (_MACGL) && !defined (PCSXR_HEADLESS)
+ 
+ #include "draw.h"
+ 
+@@ -974,7 +989,7 @@ void CALLBACK GPUupdateLace(void)                      // VSYNC
+    {RECORD_RECORDING=FALSE;RECORD_Stop();}
+ #endif
+ 
+-#ifndef _MACGL
++#if !defined (_MACGL) && !defined (PCSXR_HEADLESS)
+  if(bChangeWinMode) ChangeWindowMode();                // toggle full - window mode
+ #endif
+ 
+@@ -2217,6 +2232,12 @@ void CALLBACK GPUgetScreenPic(unsigned char * pMem)
+ 
+ #else
+ 
++#ifdef PCSXR_HEADLESS
++void GPUgetScreenPic(unsigned char * pMem)
++{
++ if (pMem) memset(pMem, 0, 128 * 96 * 3);
++}
++#else
+ // LINUX version:
+ 
+ void GPUgetScreenPic(unsigned char * pMem)
+@@ -2297,6 +2318,7 @@ void GPUgetScreenPic(unsigned char * pMem)
+    pf+=127*3;                                          // offset to next line
+   }
+ }
++#endif /* !PCSXR_HEADLESS */
+ 
+ #endif
+ 

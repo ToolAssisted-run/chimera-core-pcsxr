@@ -1,0 +1,29 @@
+{
+  "package": "pcsxr",
+  "effectiveTerms": "GPL-3.0-or-later (PCSX-Reloaded), with MIT integration and vendored MIT miniz",
+  "commercialUse": "allowed",
+  "note": "PCSX-Reloaded is licensed under the GNU General Public License version 3 (or later). The compiled package as a whole is distributed under the GPL-3.0.",
+  "components": [
+    {
+      "name": "chimera-core-pcsxr (integration)",
+      "license": "MIT, and GPL-3.0-or-later for patches/",
+      "url": "https://github.com/ToolAssisted-run/chimera-core-pcsxr",
+      "commit": "{selfCommit}",
+      "file": "LICENSE"
+    },
+    {
+      "name": "PCSX-Reloaded (libpcsxcore, P.E.Op.S. Soft GPU, P.E.Op.S. SPU)",
+      "license": "GPL-3.0-or-later",
+      "url": "https://github.com/loathingKernel/pcsxr",
+      "commit": "{submodule:extern/pcsxr}",
+      "file": "extern/pcsxr/COPYING",
+      "sourceUrl": "https://github.com/loathingKernel/pcsxr/archive/{commit}.tar.gz"
+    },
+    {
+      "name": "miniz (inflate)",
+      "license": "MIT",
+      "url": "https://github.com/richgel999/miniz",
+      "file": "waterbox/miniz/LICENSE"
+    }
+  ]
+}
