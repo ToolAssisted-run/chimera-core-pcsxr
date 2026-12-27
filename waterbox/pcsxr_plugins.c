@@ -21,20 +21,34 @@ int pcsxr_verbose_log = 0;
 int pcsxr_is_exe_boot = 0;
 
 static int g_driveActive = 0;
+static int g_mcdActive[2] = { 0, 0 };
 
 void pcsxr_notify_drive_activity(void)
 {
 	g_driveActive = 1;
 }
 
+void pcsxr_notify_mcd_activity(int slot)
+{
+	if (slot >= 0 && slot < 2)
+		g_mcdActive[slot] = 1;
+}
+
 void pcsxr_drive_begin_frame(void)
 {
 	g_driveActive = 0;
+	g_mcdActive[0] = 0;
+	g_mcdActive[1] = 0;
 }
 
 int pcsxr_drive_was_active(void)
 {
 	return g_driveActive;
+}
+
+int pcsxr_mcd_was_active(int slot)
+{
+	return (slot >= 0 && slot < 2) ? g_mcdActive[slot] : 0;
 }
 
 /* ---- No-op defaults for optional GPU/NET hooks ---- */

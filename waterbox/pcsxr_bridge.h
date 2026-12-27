@@ -78,7 +78,9 @@ uint8_t *pcsxr_audio_get_ram(void);
 /* Button wire layout (matches waterbox.config "input.buttons" order):
  *   P1: 0..16   (Up Down Left Right Start Select Square Cross Circle Triangle L1 R1 L2 R2 L3 R3 Analog)
  *   P2: 17..33  (same 17 buttons)
- *   Console: 34 Reset, 35 Previous Disc, 36 Next Disc, 37 Disc Swap
+ *   Console: 34 Reset, 35 Previous Disc, 36 Next Disc, 37 Disc Swap,
+ *            38 Previous Memory Card 1, 39 Next Memory Card 1, 40 Memory Card 1 Swap,
+ *            41 Previous Memory Card 2, 42 Next Memory Card 2, 43 Memory Card 2 Swap
  */
 #define PCSXR_BTN_PER_PORT  17
 #define PCSXR_BTN_P1_BASE   0
@@ -87,7 +89,13 @@ uint8_t *pcsxr_audio_get_ram(void);
 #define PCSXR_BTN_PREV_DISC 35
 #define PCSXR_BTN_NEXT_DISC 36
 #define PCSXR_BTN_DISC_SWAP 37
-#define PCSXR_BTN_COUNT     38
+#define PCSXR_BTN_PREV_MCD1 38
+#define PCSXR_BTN_NEXT_MCD1 39
+#define PCSXR_BTN_MCD1_SWAP 40
+#define PCSXR_BTN_PREV_MCD2 41
+#define PCSXR_BTN_NEXT_MCD2 42
+#define PCSXR_BTN_MCD2_SWAP 43
+#define PCSXR_BTN_COUNT     44
 
 /* Axis wire layout (matches waterbox.config "input.axes" order):
  *   P1: 0 LeftStickX, 1 LeftStickY, 2 RightStickX, 3 RightStickY
@@ -111,7 +119,13 @@ extern int pcsxr_frame_done;
 extern int pcsxr_verbose_log;
 extern int pcsxr_is_exe_boot;
 void pcsxr_notify_drive_activity(void);
+void pcsxr_notify_mcd_activity(int slot);
 void pcsxr_drive_begin_frame(void);
 int pcsxr_drive_was_active(void);
+int pcsxr_mcd_was_active(int slot);
+
+/* ---- Memory card SIO hooks (extern/pcsxr/libpcsxcore/sio.c) ---- */
+void pcsxr_sio_set_mcd_present(int slot, int present);
+void pcsxr_format_mcd_buf(char *data);
 
 #endif /* PCSXR_BRIDGE_H */

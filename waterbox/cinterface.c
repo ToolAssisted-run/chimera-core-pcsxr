@@ -45,12 +45,68 @@ static uint8_t g_prevDiscBtn[2];
 static uint8_t g_trayWasOpen = 0;
 static int g_isExe = 0;
 
-/* ---- Save data configuration ---- */
+/* ---- Memory card pool & live swap state (visible guest memory -> savestated) ---- */
+#define MAX_CARDS 8
 static int g_memcard1Enabled = 1;
 static int g_memcard2Enabled = 0;
+static char g_cardPoolName[MAX_CARDS][256];
+static uint8_t *g_cardPoolData[MAX_CARDS];
+static int g_cardPoolCount = 0;
+static int g_slotSelected[2] = { -1, -1 };
+static int g_slotInserted[2] = { -1, -1 };
+static uint8_t g_slotWasEjected[2] = { 0, 0 };
+static uint8_t g_slotPrevBtn[2][2] = { { 0, 0 }, { 0, 0 } };
 static int g_biosHle = 0;
 static int g_pad1Type = PCSXR_PAD_DIGITAL;
 static int g_pad2Type = PCSXR_PAD_NONE;
+
+static void sync_slot_to_pool(int slot)
+{
+	if (slot < 0 || slot > 1) return;
+	int idx = g_slotInserted[slot];
+	if (idx >= 0 && idx < g_cardPoolCount && g_cardPoolData[idx])
+		memcpy(g_cardPoolData[idx], slot == 0 ? Mcd1Data : Mcd2Data, MCD_SIZE);
+}
+
+static void load_card_file_into_buf(const char *path, uint8_t *dst)
+{
+	FILE *f = (path && path[0]) ? fopen(path, "rb") : NULL;
+	if (!f)
+	{
+		pcsxr_format_mcd_buf((char *)dst);
+		return;
+	}
+	fseek(f, 0, SEEK_END);
+	long fsize = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (fsize == MCD_SIZE + 64)
+		fseek(f, 64, SEEK_SET);
+	else if (fsize == MCD_SIZE + 3904)
+		fseek(f, 3904, SEEK_SET);
+	memset(dst, 0, MCD_SIZE);
+	if (fread(dst, 1, MCD_SIZE, f) != MCD_SIZE)
+		pcsxr_format_mcd_buf((char *)dst);
+	fclose(f);
+}
+
+static void apply_slot_card(int slot, int poolIdx)
+{
+	if (slot < 0 || slot > 1) return;
+	char *cfgMcd = (slot == 0) ? Config.Mcd1 : Config.Mcd2;
+	char *slotBuf = (slot == 0) ? Mcd1Data : Mcd2Data;
+	if (poolIdx < 0 || poolIdx >= g_cardPoolCount || !g_cardPoolData[poolIdx])
+	{
+		g_slotInserted[slot] = -1;
+		cfgMcd[0] = '\0';
+		pcsxr_sio_set_mcd_present(slot, 0);
+		return;
+	}
+	memcpy(slotBuf, g_cardPoolData[poolIdx], MCD_SIZE);
+	g_slotInserted[slot] = poolIdx;
+	strncpy(cfgMcd, g_cardPoolName[poolIdx], MAXPATHLEN - 1);
+	cfgMcd[MAXPATHLEN - 1] = '\0';
+	pcsxr_sio_set_mcd_present(slot, 1);
+}
 
 /* ---- Memory callback watch table (invisible: frontend tool state, not machine) ---- */
 #define MEM_WATCH_MAX 64
@@ -305,50 +361,74 @@ ECL_EXPORT int Init(void)
 		Config.BiosDir[0] = '\0';
 	}
 
-	/* ---- Resolve Memory Cards (from optional savedata slot) ---- */
-	if (g_memcard1Enabled) strcpy(Config.Mcd1, "memcard1.mcd");
-	else Config.Mcd1[0] = '\0';
-	if (g_memcard2Enabled) strcpy(Config.Mcd2, "memcard2.mcd");
-	else Config.Mcd2[0] = '\0';
+	/* ---- Resolve Memory Cards (pool of up to MAX_CARDS for live eject/swap) ---- */
+	g_cardPoolCount = 0;
+	g_slotSelected[0] = g_slotSelected[1] = -1;
+	g_slotInserted[0] = g_slotInserted[1] = -1;
+	g_slotWasEjected[0] = g_slotWasEjected[1] = 0;
+	memset(g_slotPrevBtn, 0, sizeof g_slotPrevBtn);
+	Config.Mcd1[0] = '\0';
+	Config.Mcd2[0] = '\0';
 
+	if (g_memcard1Enabled || g_memcard2Enabled)
 	{
 		int32_t saves = wbx_slot_count("savedata");
-		char fallback[2][256];
-		int fallbackCount = 0;
-		int matched1 = 0, matched2 = 0;
-		for (int32_t i = 0; i < saves; i++)
+		int initIdx[2] = { -1, -1 };
+		int extras[MAX_CARDS];
+		int extraCount = 0;
+
+		for (int32_t i = 0; i < saves && g_cardPoolCount < MAX_CARDS; i++)
 		{
 			char entry[256];
 			if (!wbx_slot_name("savedata", i, entry, sizeof entry))
 				continue;
-			if (strcasecmp(entry, "memcard1.mcd") == 0)
+			int idx = g_cardPoolCount++;
+			strncpy(g_cardPoolName[idx], entry, sizeof g_cardPoolName[0] - 1);
+			g_cardPoolName[idx][sizeof g_cardPoolName[0] - 1] = '\0';
+			g_cardPoolData[idx] = (uint8_t *)calloc(1, MCD_SIZE);
+			load_card_file_into_buf(entry, g_cardPoolData[idx]);
+
+			if (strcasecmp(entry, "memcard1.mcd") == 0 && g_memcard1Enabled && initIdx[0] < 0)
+				initIdx[0] = idx;
+			else if (strcasecmp(entry, "memcard2.mcd") == 0 && g_memcard2Enabled && initIdx[1] < 0)
+				initIdx[1] = idx;
+			else if (extraCount < MAX_CARDS)
+				extras[extraCount++] = idx;
+		}
+		int ei = 0;
+		if (g_memcard1Enabled && initIdx[0] < 0 && ei < extraCount)
+			initIdx[0] = extras[ei++];
+		if (g_memcard2Enabled && initIdx[1] < 0 && ei < extraCount)
+			initIdx[1] = extras[ei++];
+
+		/* Any enabled slot with no provided file starts with a blank formatted card. */
+		if (g_memcard1Enabled && initIdx[0] < 0 && g_cardPoolCount < MAX_CARDS)
+		{
+			int idx = g_cardPoolCount++;
+			strcpy(g_cardPoolName[idx], "memcard1.mcd");
+			g_cardPoolData[idx] = (uint8_t *)calloc(1, MCD_SIZE);
+			pcsxr_format_mcd_buf((char *)g_cardPoolData[idx]);
+			initIdx[0] = idx;
+		}
+		if (g_memcard2Enabled && initIdx[1] < 0 && g_cardPoolCount < MAX_CARDS)
+		{
+			int idx = g_cardPoolCount++;
+			strcpy(g_cardPoolName[idx], "memcard2.mcd");
+			g_cardPoolData[idx] = (uint8_t *)calloc(1, MCD_SIZE);
+			pcsxr_format_mcd_buf((char *)g_cardPoolData[idx]);
+			initIdx[1] = idx;
+		}
+
+		for (int s = 0; s < 2; s++)
+		{
+			if (initIdx[s] >= 0)
 			{
-				if (g_memcard1Enabled)
-				{
-					strncpy(Config.Mcd1, entry, sizeof Config.Mcd1 - 1);
-					matched1 = 1;
-				}
-			}
-			else if (strcasecmp(entry, "memcard2.mcd") == 0)
-			{
-				if (g_memcard2Enabled)
-				{
-					strncpy(Config.Mcd2, entry, sizeof Config.Mcd2 - 1);
-					matched2 = 1;
-				}
-			}
-			else if (fallbackCount < 2)
-			{
-				strncpy(fallback[fallbackCount], entry, sizeof fallback[0] - 1);
-				fallback[fallbackCount][sizeof fallback[0] - 1] = 0;
-				fallbackCount++;
+				g_slotSelected[s] = initIdx[s];
+				g_slotInserted[s] = initIdx[s];
+				strncpy(s == 0 ? Config.Mcd1 : Config.Mcd2, g_cardPoolName[initIdx[s]], MAXPATHLEN - 1);
+				(s == 0 ? Config.Mcd1 : Config.Mcd2)[MAXPATHLEN - 1] = '\0';
 			}
 		}
-		int fi = 0;
-		if (!matched1 && g_memcard1Enabled && fi < fallbackCount)
-			strncpy(Config.Mcd1, fallback[fi++], sizeof Config.Mcd1 - 1);
-		if (!matched2 && g_memcard2Enabled && fi < fallbackCount)
-			strncpy(Config.Mcd2, fallback[fi++], sizeof Config.Mcd2 - 1);
 	}
 
 	/* ---- Resolve disc(s) or standalone PS-EXE ---- */
@@ -429,6 +509,10 @@ ECL_EXPORT int Init(void)
 	/* SysReset runs psxReset() -> loads BIOS (or HLE), sets counters for the
 	 * detected PsxType, and if Real BIOS executes bootstrap to 0x80030000. */
 	SysReset();
+
+	/* Bind the in-memory card pool buffers to SIO slots 1 and 2 after SysReset. */
+	apply_slot_card(0, g_slotInserted[0]);
+	apply_slot_card(1, g_slotInserted[1]);
 
 	if (g_isExe)
 	{
@@ -517,12 +601,57 @@ static void handle_disc_swap(void)
 	}
 }
 
+static void handle_memcard_swap(void)
+{
+	const int enabled[2] = { g_memcard1Enabled, g_memcard2Enabled };
+	const int prevBtns[2] = { PCSXR_BTN_PREV_MCD1, PCSXR_BTN_PREV_MCD2 };
+	const int nextBtns[2] = { PCSXR_BTN_NEXT_MCD1, PCSXR_BTN_NEXT_MCD2 };
+	const int swapBtns[2] = { PCSXR_BTN_MCD1_SWAP, PCSXR_BTN_MCD2_SWAP };
+
+	for (int s = 0; s < 2; s++)
+	{
+		if (!enabled[s] || g_cardPoolCount <= 0)
+			continue;
+
+		if (g_cardPoolCount > 1)
+		{
+			int prev = pcsxr_pad_get_button(prevBtns[s]);
+			int next = pcsxr_pad_get_button(nextBtns[s]);
+			if (prev && !g_slotPrevBtn[s][0])
+				g_slotSelected[s] = (g_slotSelected[s] + g_cardPoolCount - 1) % g_cardPoolCount;
+			if (next && !g_slotPrevBtn[s][1])
+				g_slotSelected[s] = (g_slotSelected[s] + 1) % g_cardPoolCount;
+			g_slotPrevBtn[s][0] = (uint8_t)prev;
+			g_slotPrevBtn[s][1] = (uint8_t)next;
+		}
+
+		uint8_t ejected = (uint8_t)pcsxr_pad_get_button(swapBtns[s]);
+		if (ejected != g_slotWasEjected[s])
+		{
+			g_slotWasEjected[s] = ejected;
+			if (ejected)
+			{
+				sync_slot_to_pool(s);
+				apply_slot_card(s, -1);
+			}
+			else
+			{
+				int target = g_slotSelected[s];
+				if (target >= 0 && target < g_cardPoolCount && g_slotInserted[1 - s] != target)
+					apply_slot_card(s, target);
+				else
+					apply_slot_card(s, -1);
+			}
+		}
+	}
+}
+
 ECL_EXPORT void FrameAdvance(uint64_t packed)
 {
 	if (!g_inited)
 		return;
 
-	/* All 38 declared buttons fit inside the 64-bit packed mask, which Chimera
+	/* All 44 declared buttons fit inside the 64-bit packed mask, which Chimera
 	 * passes freshly on every frame (including immediately after state loads). */
 	for (int i = 0; i < PCSXR_BTN_COUNT; i++)
 		pcsxr_pad_set_button(i, (int32_t)((packed >> i) & 1ULL));
@@ -531,11 +660,16 @@ ECL_EXPORT void FrameAdvance(uint64_t packed)
 	pcsxr_audio_begin_frame();
 	pcsxr_drive_begin_frame();
 	handle_disc_swap();
+	handle_memcard_swap();
 
 	if (pcsxr_pad_get_button(PCSXR_BTN_RESET))
 	{
+		sync_slot_to_pool(0);
+		sync_slot_to_pool(1);
 		pcsxr_pad_reset();
 		SysReset();
+		apply_slot_card(0, g_slotInserted[0]);
+		apply_slot_card(1, g_slotInserted[1]);
 		if (g_isExe)
 			Load(g_discs[0]);
 		else
@@ -615,8 +749,17 @@ ECL_EXPORT int32_t IsButtonActive(int32_t index)
 	}
 	if (index == PCSXR_BTN_RESET)
 		return 1;
-	/* Previous Disc, Next Disc, Disc Swap only active for multi-disc projects */
-	return (!g_isExe && g_discCount > 1) ? 1 : 0;
+	if (index == PCSXR_BTN_PREV_DISC || index == PCSXR_BTN_NEXT_DISC || index == PCSXR_BTN_DISC_SWAP)
+		return (!g_isExe && g_discCount > 1) ? 1 : 0;
+	if (index == PCSXR_BTN_PREV_MCD1 || index == PCSXR_BTN_NEXT_MCD1)
+		return (g_memcard1Enabled && g_cardPoolCount > 1) ? 1 : 0;
+	if (index == PCSXR_BTN_MCD1_SWAP)
+		return g_memcard1Enabled ? 1 : 0;
+	if (index == PCSXR_BTN_PREV_MCD2 || index == PCSXR_BTN_NEXT_MCD2)
+		return (g_memcard2Enabled && g_cardPoolCount > 1) ? 1 : 0;
+	if (index == PCSXR_BTN_MCD2_SWAP)
+		return g_memcard2Enabled ? 1 : 0;
+	return 0;
 }
 
 ECL_EXPORT int32_t IsAxisActive(int32_t index)
@@ -754,20 +897,17 @@ ECL_EXPORT void RemoveMemoryWatch(int32_t kind, int32_t scope, uint64_t address)
 	refresh_mem_watch_active();
 }
 
-/* ---- Save Data Export (Memory Cards 1 & 2) ---- */
+/* ---- Save Data Export (all Memory Cards in the pool) ---- */
 ECL_EXPORT int32_t GetSaveDataFileCount(void)
 {
 	if (!g_inited) return 0;
-	return (g_memcard1Enabled ? 1 : 0) + (g_memcard2Enabled ? 1 : 0);
+	return g_cardPoolCount;
 }
 
 ECL_EXPORT const char *GetSaveDataFileName(int32_t i)
 {
-	if (!g_inited) return NULL;
-	int idx = 0;
-	if (g_memcard1Enabled && i == idx++) return "memcard1.mcd";
-	if (g_memcard2Enabled && i == idx++) return "memcard2.mcd";
-	return NULL;
+	if (!g_inited || i < 0 || i >= g_cardPoolCount) return NULL;
+	return g_cardPoolName[i];
 }
 
 ECL_EXPORT int64_t GetSaveDataFileSize(int32_t i)
@@ -777,49 +917,108 @@ ECL_EXPORT int64_t GetSaveDataFileSize(int32_t i)
 
 ECL_EXPORT const uint8_t *GetSaveDataFileBuffer(int32_t i)
 {
-	if (!g_inited) return NULL;
-	int idx = 0;
-	if (g_memcard1Enabled && i == idx++) return (const uint8_t *)Mcd1Data;
-	if (g_memcard2Enabled && i == idx++) return (const uint8_t *)Mcd2Data;
-	return NULL;
+	if (!g_inited || i < 0 || i >= g_cardPoolCount) return NULL;
+	sync_slot_to_pool(0);
+	sync_slot_to_pool(1);
+	return g_cardPoolData[i];
 }
 
-/* ---- Drive Activity & Multi-Disc Status ---- */
+/* ---- Drive Activity & Removable Media Status (CD + Memory Card Slots) ---- */
+/* Maps drive index -> kind: 0 = CD, 1 = Memory Card 1, 2 = Memory Card 2, -1 = invalid */
+static int drive_kind(int32_t i)
+{
+	if (!g_inited || i < 0) return -1;
+	int idx = 0;
+	if (!g_isExe && g_discCount > 0)
+	{
+		if (i == idx++) return 0;
+	}
+	if (g_memcard1Enabled)
+	{
+		if (i == idx++) return 1;
+	}
+	if (g_memcard2Enabled)
+	{
+		if (i == idx++) return 2;
+	}
+	return -1;
+}
+
 ECL_EXPORT int32_t GetDriveCount(void)
 {
-	return (g_inited && !g_isExe && g_discCount > 0) ? 1 : 0;
+	if (!g_inited) return 0;
+	return ((!g_isExe && g_discCount > 0) ? 1 : 0)
+		+ (g_memcard1Enabled ? 1 : 0)
+		+ (g_memcard2Enabled ? 1 : 0);
 }
 
 ECL_EXPORT const char *GetDriveName(int32_t i)
 {
-	return (i == 0 && GetDriveCount() > 0) ? "CD" : NULL;
+	switch (drive_kind(i))
+	{
+	case 0: return "CD";
+	case 1: return "Memory Card 1";
+	case 2: return "Memory Card 2";
+	default: return NULL;
+	}
 }
 
 ECL_EXPORT int32_t GetDriveLight(int32_t i)
 {
-	return (i == 0 && GetDriveCount() > 0) ? pcsxr_drive_was_active() : 0;
+	switch (drive_kind(i))
+	{
+	case 0: return pcsxr_drive_was_active();
+	case 1: return pcsxr_mcd_was_active(0);
+	case 2: return pcsxr_mcd_was_active(1);
+	default: return 0;
+	}
 }
 
 ECL_EXPORT int32_t GetDriveMediaCount(int32_t i)
 {
-	return (i == 0 && GetDriveCount() > 0) ? g_discCount : 0;
+	switch (drive_kind(i))
+	{
+	case 0: return g_discCount;
+	case 1:
+	case 2: return g_cardPoolCount;
+	default: return 0;
+	}
 }
 
 ECL_EXPORT const char *GetDriveMediaName(int32_t i, int32_t m)
 {
-	if (i != 0 || GetDriveCount() == 0 || m < 0 || m >= g_discCount)
+	switch (drive_kind(i))
+	{
+	case 0:
+		return (m >= 0 && m < g_discCount) ? g_discs[m] : NULL;
+	case 1:
+	case 2:
+		return (m >= 0 && m < g_cardPoolCount) ? g_cardPoolName[m] : NULL;
+	default:
 		return NULL;
-	return g_discs[m];
+	}
 }
 
 ECL_EXPORT int32_t GetDriveMediaSelected(int32_t i)
 {
-	return (i == 0 && GetDriveCount() > 0) ? g_discSelected : -1;
+	switch (drive_kind(i))
+	{
+	case 0: return g_discSelected;
+	case 1: return g_slotSelected[0];
+	case 2: return g_slotSelected[1];
+	default: return -1;
+	}
 }
 
 ECL_EXPORT int32_t GetDriveMediaInserted(int32_t i)
 {
-	return (i == 0 && GetDriveCount() > 0) ? g_discIndex : -1;
+	switch (drive_kind(i))
+	{
+	case 0: return g_discIndex;
+	case 1: return g_slotInserted[0];
+	case 2: return g_slotInserted[1];
+	default: return -1;
+	}
 }
 
 #ifdef CHIMERA_GUEST

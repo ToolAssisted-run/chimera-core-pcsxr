@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define GATE_BTN_COUNT 38
+#define GATE_BTN_COUNT 44
 
 struct gate_core
 {

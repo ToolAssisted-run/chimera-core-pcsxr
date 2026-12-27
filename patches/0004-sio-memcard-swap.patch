@@ -1,0 +1,133 @@
+--- a/libpcsxcore/sio.c
++++ b/libpcsxcore/sio.c
+@@ -64,6 +64,11 @@
+ //[2] -> card 1 id, 0x5a->plugged, any other not plugged
+ //[3] -> card 2 id, 0x5d->plugged, any other not plugged
+ unsigned char cardh[4] = { 0x00, 0x08, 0x5a, 0x5d };
++#ifdef PCSXR_CHIMERA
++static int pcsxr_mcd_present[2] = { 0, 0 };
++static unsigned char pcsxr_mcd_flag[2] = { MCDST_CHANGED, MCDST_CHANGED };
++extern void pcsxr_notify_mcd_activity(int slot);
++#endif
+ 
+ // Transfer Ready and the Buffer is Empty
+ // static unsigned short StatReg = 0x002b;
+@@ -304,7 +309,11 @@
+ 					buf[130] = 0x5d;
+ 					buf[131] = 0x47;
+ 					bufcount = 131;
++#ifdef PCSXR_CHIMERA
++					pcsxr_mcd_flag[((CtrlReg & 0x2002) == 0x2002) ? 1 : 0] &= ~MCDST_CHANGED;
++#else
+ 					cardh[1] &= ~MCDST_CHANGED;
++#endif
+ 					break;
+ 			}
+ 			mcdst = 5;
+@@ -723,6 +732,31 @@
+ 			return;
+ 		case 0x81: // start memcard
+ 		//case 0x82: case 0x83: case 0x84: // Multitap memcard access
++#ifdef PCSXR_CHIMERA
++		{
++			int slot = ((CtrlReg & 0x2002) == 0x2002) ? 1 : 0;
++			StatReg |= RX_RDY;
++			if (Config.NoMemcard || !pcsxr_mcd_present[slot]) {
++				buf[0] = 0xff;
++				parp = 0;
++				bufcount = 0;
++				mcdst = 0;
++				rdwr = 0;
++				return;
++			}
++			buf[0] = 0x00;
++			buf[1] = pcsxr_mcd_flag[slot];
++			buf[2] = 0x5a;
++			buf[3] = 0x5d;
++			pcsxr_notify_mcd_activity(slot);
++			parp = 0;
++			bufcount = 3;
++			mcdst = 1;
++			rdwr = 0;
++			SIO_INT(SIO_CYCLES);
++			return;
++		}
++#else
+ 			StatReg |= RX_RDY;
+ 
+ 			// Chronicles of the Sword - no memcard = password options
+@@ -740,6 +774,7 @@
+ 			rdwr = 0;
+ 			SIO_INT(SIO_CYCLES);
+ 			return;
++#endif
+ 		case 0xae: // GameShark CDX - start dongle
+ 			StatReg |= RX_RDY;
+ 			gsdonglest = 1;
+@@ -802,10 +837,16 @@
+ 						case 0x0002:
+ 							memcpy(Mcd1Data + (adrL | (adrH << 8)) * 128, &buf[1], 128);
+ 							SaveMcd(Config.Mcd1, Mcd1Data, (adrL | (adrH << 8)) * 128, 128);
++#ifdef PCSXR_CHIMERA
++							pcsxr_notify_mcd_activity(0);
++#endif
+ 							break;
+ 						case 0x2002:
+ 							memcpy(Mcd2Data + (adrL | (adrH << 8)) * 128, &buf[1], 128);
+ 							SaveMcd(Config.Mcd2, Mcd2Data, (adrL | (adrH << 8)) * 128, 128);
++#ifdef PCSXR_CHIMERA
++							pcsxr_notify_mcd_activity(1);
++#endif
+ 							break;
+ 					}
+ 				}
+@@ -882,6 +923,17 @@
+ }
+ 
+ #ifdef PCSXR_CHIMERA
++void pcsxr_sio_set_mcd_present(int slot, int present) {
++	if (slot < 0 || slot > 1) return;
++	pcsxr_mcd_present[slot] = present ? 1 : 0;
++	if (present) {
++		pcsxr_mcd_flag[slot] = MCDST_CHANGED;
++	} else if (mcdst != 0 && ((((CtrlReg & 0x2002) == 0x2002) ? 1 : 0) == slot)) {
++		mcdst = 0;
++		rdwr = 0;
++	}
++}
++
+ static void pcsxr_format_mcd(char *data) {
+ 	int i;
+ 	memset(data, 0, MCD_SIZE);
+@@ -905,6 +957,10 @@
+ 		blk[9] = (char)0xff;
+ 	}
+ }
++
++void pcsxr_format_mcd_buf(char *data) {
++	pcsxr_format_mcd(data);
++}
+ #endif
+ 
+ void LoadMcd(int mcd, char *str) {
+@@ -917,6 +973,9 @@
+ 	if (mcd == 2) data = Mcd2Data;
+ 
+ 	if (*str == 0) {
++#ifdef PCSXR_CHIMERA
++		if (mcd == 1 || mcd == 2) pcsxr_mcd_present[mcd - 1] = 0;
++#endif
+ 		SysPrintf(_("No memory card value was specified - card %i is not plugged.\n"), mcd);
+ 		return;
+ 	}
+@@ -939,6 +998,10 @@
+ 		fclose(f);
+ 	}
+ 	cardh[1] |= MCDST_CHANGED;
++	if (mcd == 1 || mcd == 2) {
++		pcsxr_mcd_present[mcd - 1] = 1;
++		pcsxr_mcd_flag[mcd - 1] = MCDST_CHANGED;
++	}
+ 	return;
+ #endif
+ 

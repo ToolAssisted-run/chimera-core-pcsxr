@@ -211,6 +211,9 @@ def build_code() -> bytes:
     a.sw(ZERO, 0, S1)
     a.sw(ZERO, 4, S1)
     a.sw(ZERO, 8, S1)
+    a.sw(ZERO, 0x20, S1)
+    a.sw(ZERO, 0x24, S1)
+    a.sw(ZERO, 0x28, S1)
 
     # ---- Main per-frame loop ----
     a.label("wait_vblank")
@@ -267,6 +270,72 @@ def build_code() -> bytes:
     a.xor(T0, T0, T3)
     a.addu(S3, T0, S2)
     a.sw(S3, 8, S1)
+
+    # Probe Memory Card Slot 1 over SIO0 (0x81 -> 0x52 -> sector 0) and store:
+    #   0x80020020: (b0<<24) | (flag<<16) | (id1<<8) | id2  (0x00085A5D when present)
+    #   0x80020024: sector 0 bytes 0..3 (little-endian)
+    #   0x80020028: sector 0 bytes 4..7 (little-endian)
+    a.ori(T0, ZERO, 0x0040)
+    a.sh(T0, 0x104A, S0)       # SIO_CTRL = reset
+    a.ori(T0, ZERO, 0x000D)
+    a.sh(T0, 0x1048, S0)
+    a.ori(T0, ZERO, 0x0088)
+    a.sh(T0, 0x104E, S0)
+    a.ori(T0, ZERO, 0x0002)
+    a.sh(T0, 0x104A, S0)       # select Port 1
+
+    a.ori(T0, ZERO, 0x81)
+    a.sb(T0, 0x1040, S0)       # start memory card transaction
+    a.lbu(T4, 0x1040, S0)      # b0 (0x00 present, 0xFF absent)
+
+    a.ori(T0, ZERO, 0x52)
+    a.sb(T0, 0x1040, S0)       # read sector command
+    a.lbu(T5, 0x1040, S0)      # flag (0x08 freshly inserted)
+
+    a.sb(ZERO, 0x1040, S0)
+    a.lbu(T6, 0x1040, S0)      # id1 (0x5A)
+
+    a.sb(ZERO, 0x1040, S0)
+    a.lbu(T7, 0x1040, S0)      # id2 (0x5D)
+
+    # Pack header word into S4
+    a.sll(T0, T4, 24)
+    a.sll(T1, T5, 16)
+    a.or_(T0, T0, T1)
+    a.sll(T1, T6, 8)
+    a.or_(T0, T0, T1)
+    a.or_(T0, T0, T7)
+    a.sw(T0, 0x20, S1)
+
+    # Check if card answered 0x5A 0x5D
+    a.ori(T1, ZERO, 0x5A)
+    a.bne(T6, T1, "mcd_absent")
+    a.ori(T1, ZERO, 0x5D)
+    a.bne(T7, T1, "mcd_absent")
+
+    # Send sector 0 address (adrH=0, adrL=0) and trigger read response
+    a.sb(ZERO, 0x1040, S0)     # adrH = 0
+    a.lbu(T0, 0x1040, S0)
+    a.sb(ZERO, 0x1040, S0)     # adrL = 0
+    a.lbu(T0, 0x1040, S0)
+    a.sb(ZERO, 0x1040, S0)     # start sector reply -> buf[0..133]
+    a.lbu(T0, 0x1040, S0)      # buf[0] = 0x5C
+    for _ in range(3):         # skip buf[1]=0x5D, buf[2]=adrH, buf[3]=adrL
+        a.sb(ZERO, 0x1040, S0)
+        a.lbu(T0, 0x1040, S0)
+    # Read buf[4..11] = Mcd1Data[0..7] directly into 0x80020024..0x8002002B
+    for off in range(8):
+        a.sb(ZERO, 0x1040, S0)
+        a.lbu(T0, 0x1040, S0)
+        a.sb(T0, 0x24 + off, S1)
+    a.j("mcd_done")
+
+    a.label("mcd_absent")
+    a.sw(ZERO, 0x24, S1)
+    a.sw(ZERO, 0x28, S1)
+
+    a.label("mcd_done")
+    a.sh(ZERO, 0x104A, S0)     # deselect SIO
 
     # Modulate SPU Voice 0 pitch from frame counter + pressed buttons
     a.andi(T0, S2, 0x001F)

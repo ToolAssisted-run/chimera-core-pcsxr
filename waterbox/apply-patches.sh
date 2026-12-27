@@ -15,12 +15,22 @@ if [ -z "$sub_top" ] || [ "$sub_top" != "$sub_real" ]; then
 	exit 1
 fi
 
-marker="pcsxr_notify_drive_activity"
-if grep -q "$marker" "$sub/libpcsxcore/cdriso.c" 2>/dev/null; then
+# Check if the final patch is already applied (the whole series is in place).
+count=0
+last=""
+for p in "$root"/patches/*.patch; do
+	count=$((count + 1))
+	last="$p"
+done
+if [ -n "$last" ] && git -C "$sub" apply --reverse --check "$last" 2>/dev/null; then
+	echo "already applied: all $count patches"
 	exit 0
 fi
 
+# Apply cleanly from pristine tree (or apply only missing tail patches).
 for p in "$root"/patches/*.patch; do
-	git -C "$sub" apply "$p"
-	echo "applied $(basename "$p")"
+	if git -C "$sub" apply --check "$p" 2>/dev/null; then
+		git -C "$sub" apply "$p"
+		echo "applied $(basename "$p")"
+	fi
 done

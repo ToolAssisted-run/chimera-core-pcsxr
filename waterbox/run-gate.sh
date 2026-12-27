@@ -285,6 +285,57 @@ else
 	report "settings:peripherals" PASS "DualShock P1, Digital P2, and Memory Card 2 match across native and sandbox"
 fi
 
+# ---- 10b. Live Memory Card eject/reinsert and multi-card swap (chimera#886) ----
+# Wire indices: 38 Previous Memory Card 1, 39 Next Memory Card 1, 40 Memory Card 1 Swap.
+mcw="$work/mc-swap"
+mkdir -p "$mcw"
+cp "$wd/test.exe" "$mcw/"
+printf '{"bios_mode":"hle","memcard1":true,"memcard2":false}\n' > "$mcw/settings"
+printf '{"disc":["test.exe"],"savedata":["memcard1.mcd","alt.mcd"]}\n' > "$mcw/slots"
+python3 - "$work/sd.nat/memcard1.mcd" "$mcw/memcard1.mcd" "$mcw/alt.mcd" <<'PYMC2'
+import sys
+base = bytearray(open(sys.argv[1], 'rb').read())
+c1 = bytearray(base); c1[2:8] = b'CARD01'
+c2 = bytearray(base); c2[2:8] = b'CARD02'
+open(sys.argv[2], 'wb').write(bytes(c1))
+open(sys.argv[3], 'wb').write(bytes(c2))
+PYMC2
+# (a) Boot with Memory Card 1 Swap held on frames 0..19 -> absent at frame 10
+"$nat/run-wbx" "$gst/core.wbx" "$mcw" --frames 10 --press 0:20:40 --dump-domain "Main RAM" "$work/mc.absent.ram" >/dev/null 2>&1
+# (b) Release on frame 20 -> present at frame 25 reading CARD01
+"$nat/run-wbx" "$gst/core.wbx" "$mcw" --frames 25 --press 0:20:40 --dump-domain "Main RAM" "$work/mc.reins.ram" >/dev/null 2>&1
+# (c) Press Next Memory Card 1 (39) on frame 10, hold Swap (40) on frames 11..15 -> reads CARD02 at frame 25
+mkdir -p "$work/mc.swap.sd"
+"$nat/run-native" "$mcw" --frames 25 --press 10:1:39 --press 11:5:40 2>/dev/null | digests > "$work/mcswap.nat.txt"
+"$nat/run-wbx" "$gst/core.wbx" "$mcw" --frames 25 --press 10:1:39 --press 11:5:40 --dump-domain "Main RAM" "$work/mc.swapped.ram" --savedata-out "$work/mc.swap.sd" 2>/dev/null | digests > "$work/mcswap.box.txt"
+"$nat/run-wbx" "$gst/core.wbx" "$mcw" --frames 25 --press 10:1:39 --press 11:5:40 --rerecord 2>/dev/null | digests > "$work/mcswap.rr.txt"
+if python3 - "$work/mc.absent.ram" "$work/mc.reins.ram" "$work/mc.swapped.ram" <<'PYMCCHK'
+import struct, sys
+def read_state(p):
+    d = open(p, 'rb').read()
+    hdr = struct.unpack_from('<I', d, 0x20020)[0]
+    sig = d[0x20024:0x2002c]
+    return hdr, sig
+h_abs, s_abs = read_state(sys.argv[1])
+h_rei, s_rei = read_state(sys.argv[2])
+h_swp, s_swp = read_state(sys.argv[3])
+assert (h_abs & 0xFFFF) != 0x5A5D and s_abs == b'\x00' * 8, f"expected absent, got {h_abs:#x} {s_abs!r}"
+assert h_rei == 0x00085A5D and s_rei == b'MCCARD01', f"expected CARD01 after reinsert, got {h_rei:#x} {s_rei!r}"
+assert h_swp == 0x00085A5D and s_swp == b'MCCARD02', f"expected CARD02 after swap, got {h_swp:#x} {s_swp!r}"
+PYMCCHK
+then
+	if cmp -s "$work/mcswap.nat.txt" "$work/mcswap.box.txt" \
+		&& cmp -s "$work/mcswap.box.txt" "$work/mcswap.rr.txt" \
+		&& cmp -s "$mcw/memcard1.mcd" "$work/mc.swap.sd/memcard1.mcd" \
+		&& cmp -s "$mcw/alt.mcd" "$work/mc.swap.sd/alt.mcd"; then
+		report "memcard:swap" PASS "frame-0 boot without card, reinsert (CARD01), and live swap to alt.mcd (CARD02) match across native, sandbox, rerecord, and savedata export"
+	else
+		report "memcard:swap" FAIL "native/sandbox/rerecord or exported pool files diverged"
+	fi
+else
+	report "memcard:swap" FAIL "PS1 SIO memory card probe did not observe eject/reinsert/swap"
+fi
+
 # ---- 11. Optional commercial PS1 disc + real BIOS check (local only) ----
 if [ -n "${CHIMERA_PS1_BIOS:-}" ] && [ -f "${CHIMERA_PS1_BIOS:-}" ] \
 	&& [ -n "${CHIMERA_PS1_DISC:-}" ] && [ -f "${CHIMERA_PS1_DISC:-}" ]; then
