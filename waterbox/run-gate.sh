@@ -153,15 +153,18 @@ else
 	report "disc:cue-hle" PASS "Mode 2 .bin/.cue (ISO9660 + Track 2 audio): native == sandbox == rerecord"
 fi
 
-# ---- 7. Real BIOS path + fast_boot setting + BIOS validation errors ----
+# ---- 7. Real BIOS path + fast_boot default/toggle + CdlID + BIOS errors ----
 dr="$work/disc_real"
 df="$work/disc_fast"
-mkdir -p "$dr" "$df"
+dd="$work/disc_def"
+mkdir -p "$dr" "$df" "$dd"
 cp "$dc/game.cue" "$dc/game.bin" "$dc/slots" "$dr/"
 python3 "$here/tests/gen-test-exe.py" --bios "$dr/bios"
 printf '{"bios_mode":"real","fast_boot":false}\n' > "$dr/settings"
 cp "$dr/"* "$df/"
 printf '{"bios_mode":"real","fast_boot":true}\n' > "$df/settings"
+cp "$dr/"* "$dd/"
+printf '{"bios_mode":"real"}\n' > "$dd/settings"
 
 if ! "$nat/run-native" "$dr" --frames 60 2>"$work/err" | digests > "$work/real.nat.txt"; then
 	report "disc:real-bios" FAIL "native real-BIOS boot error: $(head -1 "$work/err")"
@@ -169,23 +172,89 @@ elif ! "$nat/run-wbx" "$gst/core.wbx" "$dr" --frames 60 --dump-domain "Main RAM"
 	report "disc:real-bios" FAIL "sandbox real-BIOS boot error: $(head -1 "$work/err")"
 elif ! "$nat/run-wbx" "$gst/core.wbx" "$df" --frames 60 --dump-domain "Main RAM" "$work/fast.ram" 2>"$work/err" | digests > "$work/fast.box.txt"; then
 	report "disc:real-bios" FAIL "sandbox fast-boot error: $(head -1 "$work/err")"
+elif ! "$nat/run-wbx" "$gst/core.wbx" "$dd" --frames 60 --dump-domain "Main RAM" "$work/def.ram" 2>"$work/err" | digests > "$work/def.box.txt"; then
+	report "disc:real-bios" FAIL "sandbox default real-BIOS error: $(head -1 "$work/err")"
 elif ! cmp -s "$work/real.nat.txt" "$work/real.box.txt"; then
 	report "disc:real-bios" FAIL "real-BIOS native and sandbox diverged"
-elif ! python3 - "$work/real.ram" "$work/fast.ram" <<'PYBIOS'
+elif ! python3 - "$work/real.ram" "$work/fast.ram" "$work/def.ram" <<'PYBIOS'
 import struct, sys
 r = open(sys.argv[1], "rb").read()
 f = open(sys.argv[2], "rb").read()
+d = open(sys.argv[3], "rb").read()
 r_real, r_slow = struct.unpack_from("<2I", r, 0x20100)
 f_real, f_slow = struct.unpack_from("<2I", f, 0x20100)
+d_real, d_slow = struct.unpack_from("<2I", d, 0x20100)
 if r_real != 0x5245414C or r_slow != 0x534C4F57:
     sys.exit(f"slow boot markers wrong: {r_real:#x} {r_slow:#x}")
 if f_real != 0x5245414C or f_slow != 0:
     sys.exit(f"fast boot markers wrong: {f_real:#x} {f_slow:#x}")
+if d_real != 0x5245414C or d_slow != 0:
+    sys.exit(f"default fast_boot should be true, got markers: {d_real:#x} {d_slow:#x}")
+cdid = r[0x20110:0x20118]
+irq = r[0x20118]
+t22 = r[0x20120:0x20127]
+if irq != 2 or cdid[1] != 0x00 or cdid[2] != 0x20 or cdid[4:8] != b"SCEA":
+    sys.exit(f"CdlID wrong: irq={irq} bytes={cdid.hex()} region={cdid[4:8]!r}")
+if t22 != b"for U/C":
+    sys.exit(f"CdlTest 0x22 wrong: {t22!r}")
 PYBIOS
 then
-	report "disc:real-bios" FAIL "BIOS bootstrap or fast_boot markers mismatch"
+	report "disc:real-bios" FAIL "BIOS bootstrap, fast_boot default, or CdlID/Test22 mismatch"
 else
-	report "disc:real-bios" PASS "512 KiB BIOS executed; slow vs fast_boot verified and matches native"
+	report "disc:real-bios" PASS "512 KiB BIOS executed; fast_boot default, slow CdlID (0x20/SCEA) and Test22 verified"
+fi
+
+# ---- 7b. Bare .bin without .cue, tab/BOM .cue (JP), and missing .cue target (chimera#889) ----
+db="$work/disc_bare_bin"
+dt="$work/disc_tab_cue"
+dm="$work/disc_missing_bin"
+mkdir -p "$db" "$dt" "$dm"
+cp "$dc/game.bin" "$dr/bios" "$db/"
+printf '{"disc":["game.bin"]}\n' > "$db/slots"
+printf '{"bios_mode":"real","fast_boot":false}\n' > "$db/settings"
+
+python3 "$here/tests/gen-test-exe.py" --disc "$dt/jp.cue" --serial "SLPS_000.01"
+cp "$dr/bios" "$dt/"
+python3 - "$dt/jp.cue" <<'PYTABCUE'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="ascii").read()
+tabbed = "\r\n".join(line.replace("  ", "\t") for line in txt.splitlines()) + "\r\n"
+open(p, "wb").write(b"\xef\xbb\xbf" + tabbed.encode("utf-8"))
+PYTABCUE
+printf '{"disc":["jp.cue"]}\n' > "$dt/slots"
+printf '{"bios_mode":"real","fast_boot":false}\n' > "$dt/settings"
+
+cp "$dc/game.cue" "$dr/bios" "$dm/"
+printf '{"disc":["game.cue"]}\n' > "$dm/slots"
+printf '{"bios_mode":"real","fast_boot":false}\n' > "$dm/settings"
+
+if ! "$nat/run-wbx" "$gst/core.wbx" "$db" --frames 60 --dump-domain "Main RAM" "$work/bare.ram" >/dev/null 2>"$work/err"; then
+	report "disc:cdrom-boot-fixes" FAIL "bare .bin boot error: $(head -1 "$work/err")"
+elif ! "$nat/run-wbx" "$gst/core.wbx" "$dt" --frames 60 --dump-domain "Main RAM" "$work/tab.ram" >/dev/null 2>"$work/err"; then
+	report "disc:cdrom-boot-fixes" FAIL "tab/BOM JP .cue boot error: $(head -1 "$work/err")"
+elif "$nat/run-wbx" "$gst/core.wbx" "$dm" --frames 1 >/dev/null 2>"$work/dm.err"; then
+	report "disc:cdrom-boot-fixes" FAIL "missing .bin referenced by .cue unexpectedly succeeded"
+elif ! grep -q "error.open_disc" "$work/dm.err"; then
+	report "disc:cdrom-boot-fixes" FAIL "missing .bin returned wrong error: $(cat "$work/dm.err")"
+elif ! python3 - "$work/bare.ram" "$work/tab.ram" <<'PYBOOT'
+import sys
+b = open(sys.argv[1], "rb").read()
+t = open(sys.argv[2], "rb").read()
+b_id, b_irq = b[0x20110:0x20118], b[0x20118]
+if b_irq != 2 or b_id[1] != 0x00 or b_id[2] != 0x20 or b_id[4:8] != b"SCEA":
+    sys.exit(f"bare .bin CdlID wrong: irq={b_irq} bytes={b_id.hex()} region={b_id[4:8]!r}")
+t_id, t_irq = t[0x20110:0x20118], t[0x20118]
+t_22 = t[0x20120:0x20129]
+if t_irq != 2 or t_id[1] != 0x00 or t_id[2] != 0x20 or t_id[4:8] != b"SCEI":
+    sys.exit(f"tab/BOM JP .cue CdlID wrong: irq={t_irq} bytes={t_id.hex()} region={t_id[4:8]!r}")
+if t_22 != b"for Japan":
+    sys.exit(f"JP CdlTest 0x22 wrong: {t_22!r}")
+PYBOOT
+then
+	report "disc:cdrom-boot-fixes" FAIL "bare .bin or tab/BOM JP .cue CdlID/Test22 mismatch"
+else
+	report "disc:cdrom-boot-fixes" PASS "bare .bin (SCEA), tab/BOM JP .cue (SCEI / 'for Japan'), and missing .bin error all verified"
 fi
 
 # Verify missing and malformed BIOS files return clean translation keys

@@ -35,6 +35,13 @@ All changes to `extern/pcsxr` are kept in `patches/` and applied by `waterbox/ap
    - Compiles P.E.Op.S. Soft GPU (`dfxvideo`) without X11, GTK, `sys/time.h`, `getenv("HOME")`, or `time()` under `PCSXR_HEADLESS`.
 3. `patches/0003-dfsound-headless.patch`:
    - Compiles P.E.Op.S. SPU (`dfsound`) without `pthread`, `gettimeofday`, or GTK config dialogs under `PCSXR_HEADLESS`, forcing synchronous `iUseTimer = 2` and immediate sample flushing per `MAINThread` call.
+4. `patches/0004-sio-memcard-swap.patch`:
+   - Exposes in-memory Memory Card presence control and drive-activity callbacks for live memory card eject, reinsert, and swap (`chimera#886`).
+5. `patches/0005-cdrom-and-cue-boot-fixes.patch` (2026-12-29, `chimera#889`):
+   - Fixes `CdlID` (`0x1A`) to return `Result[2] = 0x20` (CD-ROM XA disc type), real Sony region strings (`SCEI`/`SCEA`/`SCEE`) matching the disc instead of `"PCSX"`, and `DiskError` (`INT5`) when the ID error bit is set; fixes `CdlTest` `0x22`/`0x23`/`0x24` to copy the full response bytes (`"for Japan"` / `"for U/C"` / `"for Europe"` and all 8 bytes of `Test23`).
+   - Fixes `cdriso.c` `ISOopen()` to reset `isMode1ISO`, populate default Track 1 (`DATA`) for metadata-less images (`.bin`, `.iso`, `.img`, `.pbp`, `.cbn`, `.ecm`) so `CdlID` no longer reports a missing disc, and fail cleanly when a `.cue`'s referenced track file cannot be opened.
+   - Hardens `parsecue()` to accept tabs, CRLF, UTF-8 BOM, longer paths, and case-insensitive `.cue` keywords, trims trailing spaces/tabs in `SYSTEM.CNF` parsing (`misc.c`), and raises `psxExecuteBios()`'s block cap to `20000000` for compressed retail BIOSes.
+   - Defaults `fast_boot` to `true` (`Config.SlowBoot = FALSE`), matching upstream PCSX-Reloaded and PCSX-ReARMed so cross-region discs (such as USA games on a Japanese BIOS) boot directly instead of hitting BIOS shell region locks.
 
 ## 3. Verification log (2026-12-26)
 

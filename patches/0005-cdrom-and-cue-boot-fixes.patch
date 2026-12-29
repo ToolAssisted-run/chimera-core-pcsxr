@@ -1,0 +1,288 @@
+diff --git a/libpcsxcore/cdriso.c b/libpcsxcore/cdriso.c
+index ad5374cc..3006139d 100644
+--- a/libpcsxcore/cdriso.c
++++ b/libpcsxcore/cdriso.c
+@@ -558,10 +558,13 @@ static int parsecue(const char *isofile) {
+ 	char			*token;
+ 	char			time[20];
+ 	char			*tmp;
+-	char			linebuf[256], tmpb[256], dummy[256];
++	char			linebuf[1024], tmpb[1024], dummy[1024];
+ 	unsigned int	incue_max_len;
+ 	unsigned int	t, file_len, mode, sector_offs;
+ 	unsigned int	sector_size = 2352;
++	int				first_line = 1;
++	int				opened_data_track = 0;
++	int				is_cue_input = (strlen(isofile) >= 4 && strcasecmp(isofile + strlen(isofile) - 4, ".cue") == 0);
+ 
+ 	numtracks = 0;
+ 
+@@ -616,18 +619,27 @@ static int parsecue(const char *isofile) {
+ 	sector_offs = 2 * 75;
+ 
+ 	while (fgets(linebuf, sizeof(linebuf), fi) != NULL) {
+-		strncpy(dummy, linebuf, sizeof(linebuf));
+-		token = strtok(dummy, " ");
++		char *line = linebuf;
++		if (first_line) {
++			first_line = 0;
++			if ((unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB && (unsigned char)line[2] == 0xBF)
++				line += 3;
++		}
++		strncpy(dummy, line, sizeof(dummy) - 1);
++		dummy[sizeof(dummy) - 1] = '\0';
++		token = strtok(dummy, " \t\r\n");
+ 
+ 		if (token == NULL) {
+ 			continue;
+ 		}
+ 
+-		if (!strcmp(token, "TRACK")) {
++		if (!strcasecmp(token, "TRACK")) {
++			char *tnum = strtok(NULL, " \t\r\n");
++			char *tmode = strtok(NULL, " \t\r\n");
+ 			numtracks++;
+ 
+ 			sector_size = 0;
+-			if (strstr(linebuf, "AUDIO") != NULL) {
++			if (tmode != NULL && !strcasecmp(tmode, "AUDIO")) {
+ 				ti[numtracks].type = CDDA;
+ 				sector_size = CD_FRAMESIZE_RAW;
+ 				// Check if extension is mp3, etc, for compressed audio formats
+@@ -647,9 +659,10 @@ static int parsecue(const char *isofile) {
+ 					}
+ 				}
+ 			}
+-			else if (sscanf(linebuf, " TRACK %u MODE%u/%u", &t, &mode, &sector_size) == 3) {
++			else if (tnum != NULL && tmode != NULL &&
++				(sscanf(tmode, "MODE%u/%u", &mode, &sector_size) == 2 ||
++				 sscanf(tmode, "mode%u/%u", &mode, &sector_size) == 2)) {
+ 				s32 accurate_len;
+-				// TODO: if 2048 frame length -> recalculate file_len?
+ 				ti[numtracks].type = DATA;
+ 				// detect if ECM or compressed & get accurate length
+ 				if (handleecm(filepath, cdHandle, &accurate_len) == 0 ||
+@@ -663,9 +676,15 @@ static int parsecue(const char *isofile) {
+ 			if (sector_size == 0) // TODO isMode1ISO?
+ 				sector_size = CD_FRAMESIZE_RAW;
+ 		}
+-		else if (!strcmp(token, "INDEX")) {
+-			if (sscanf(linebuf, " INDEX %02d %8s", &t, time) != 2)
++		else if (!strcasecmp(token, "INDEX")) {
++			char *inum = strtok(NULL, " \t\r\n");
++			char *itime = strtok(NULL, " \t\r\n");
++			if (inum == NULL || itime == NULL) {
+ 				SysPrintf(".cue: failed to parse INDEX\n");
++				continue;
++			}
++			strncpy(time, itime, sizeof(time) - 1);
++			time[sizeof(time) - 1] = '\0';
+ 			tok2msf(time, (char *)&ti[numtracks].start);
+ 
+ 			t = msf2sec(ti[numtracks].start);
+@@ -686,22 +705,33 @@ static int parsecue(const char *isofile) {
+ 			if (numtracks > 1 && pregapOffset == -1)
+ 				pregapOffset = ti[numtracks].start_offset / sector_size;
+ 		}
+-		else if (!strcmp(token, "PREGAP")) {
+-			if (sscanf(linebuf, " PREGAP %8s", time) == 1) {
+-				tok2msf(time, dummy);
++		else if (!strcasecmp(token, "PREGAP")) {
++			char *ptime = strtok(NULL, " \t\r\n");
++			if (ptime != NULL) {
++				tok2msf(ptime, dummy);
+ 				sector_offs += msf2sec(dummy);
+ 			}
+ 			pregapOffset = -1; // mark to fill track start_offset
+ 		}
+-		else if (!strcmp(token, "FILE")) {
++		else if (!strcasecmp(token, "FILE")) {
+ 			const char *opened_path = tmpb;
+-			t = sscanf(linebuf, " FILE \"%255[^\"]\"", tmpb);
+-			if (t != 1)
+-				sscanf(linebuf, " FILE %255s", tmpb);
++			char *q1 = strchr(line, '"');
++			char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
++			tmpb[0] = '\0';
++			if (q1 != NULL && q2 != NULL && (size_t)(q2 - q1 - 1) < sizeof(tmpb)) {
++				memcpy(tmpb, q1 + 1, (size_t)(q2 - q1 - 1));
++				tmpb[q2 - q1 - 1] = '\0';
++			} else {
++				char *ftok = strtok(NULL, " \t\r\n");
++				if (ftok != NULL) {
++					strncpy(tmpb, ftok, sizeof(tmpb) - 1);
++					tmpb[sizeof(tmpb) - 1] = '\0';
++				}
++			}
+ 
+ 			// absolute or mounted-basename path?
+-			ti[numtracks + 1].handle = fopen(tmpb, "rb");
+-			if (ti[numtracks + 1].handle == NULL) {
++			ti[numtracks + 1].handle = tmpb[0] ? fopen(tmpb, "rb") : NULL;
++			if (ti[numtracks + 1].handle == NULL && tmpb[0]) {
+ 				// relative to .cue?
+ 				tmp = strrchr(tmpb, '\\');
+ 				if (tmp == NULL)
+@@ -731,18 +761,27 @@ static int parsecue(const char *isofile) {
+ 			fseek(ti[numtracks + 1].handle, 0, SEEK_END);
+ 			file_len = ftell(ti[numtracks + 1].handle) / CD_FRAMESIZE_RAW;
+ 
+-			if (numtracks == 0 && strlen(isofile) >= 4 &&
+-				strcasecmp(isofile + strlen(isofile) - 4, ".cue") == 0)
++			if (numtracks == 0 && is_cue_input)
+ 			{
+ 				// user selected .cue as image file, use its data track instead
+ 				fclose(cdHandle);
+ 				cdHandle = fopen(opened_path, "rb");
++				if (cdHandle != NULL)
++					opened_data_track = 1;
+ 			}
+ 		}
+ 	}
+ 
+ 	fclose(fi);
+ 
++	if (is_cue_input && (!opened_data_track || cdHandle == NULL || numtracks == 0)) {
++		if (cdHandle != NULL) {
++			fclose(cdHandle);
++			cdHandle = NULL;
++		}
++		return -1;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1759,6 +1798,7 @@ static long CALLBACK ISOopen(void) {
+ 	cddaBigEndian = FALSE;
+ 	subChanMixed = FALSE;
+ 	subChanRaw = FALSE;
++	isMode1ISO = FALSE;
+ 	pregapOffset = 0;
+ 	cdrIsoMultidiskCount = 1;
+ 	multifile = FALSE;
+@@ -1769,6 +1809,13 @@ static long CALLBACK ISOopen(void) {
+ 	if (parsecue(GetIsoFile()) == 0) {
+ 		SysPrintf("[+cue]");
+ 	}
++	else if (strlen(GetIsoFile()) >= 4 && strcasecmp(GetIsoFile() + strlen(GetIsoFile()) - 4, ".cue") == 0) {
++		if (cdHandle != NULL) {
++			fclose(cdHandle);
++			cdHandle = NULL;
++		}
++		return -1;
++	}
+ 	else if (parsetoc(GetIsoFile()) == 0) {
+ 		SysPrintf("[+toc]");
+ 	}
+@@ -1817,6 +1864,18 @@ static long CALLBACK ISOopen(void) {
+ 		fseek(cdHandle, 0, SEEK_SET);
+ 	}
+ 
++	if (cdHandle != NULL && numtracks == 0) {
++		long img_size = 0;
++		fseek(cdHandle, 0, SEEK_END);
++		img_size = ftell(cdHandle);
++		fseek(cdHandle, 0, SEEK_SET);
++		numtracks = 1;
++		ti[1].type = DATA;
++		ti[1].start_offset = 0;
++		sec2msf(2 * 75, ti[1].start);
++		sec2msf(img_size > 0 ? (unsigned int)(img_size / (isMode1ISO ? 2048L : CD_FRAMESIZE_RAW)) : 0, ti[1].length);
++	}
++
+ 	SysPrintf(".\n");
+ 
+ 	PrintTracks();
+diff --git a/libpcsxcore/cdrom.c b/libpcsxcore/cdrom.c
+index b0d462c6..8bb73d2e 100644
+--- a/libpcsxcore/cdrom.c
++++ b/libpcsxcore/cdrom.c
+@@ -922,12 +922,20 @@ void cdrInterrupt() {
+ 					memcpy(cdr.Result, Test20, 4);
+ 					break;
+ 				case 0x22:
+-					SetResultSize(8);
+-					memcpy(cdr.Result, Test22, 4);
++					if (Config.PsxType == PSX_TYPE_PAL || CdromId[2] == 'E' || CdromId[2] == 'e') {
++						SetResultSize(10);
++						memcpy(cdr.Result, "for Europe", 10);
++					} else if (CdromId[2] == 'P' || CdromId[2] == 'p') {
++						SetResultSize(9);
++						memcpy(cdr.Result, "for Japan", 9);
++					} else {
++						SetResultSize(7);
++						memcpy(cdr.Result, "for U/C", 7);
++					}
+ 					break;
+ 				case 0x23: case 0x24:
+ 					SetResultSize(8);
+-					memcpy(cdr.Result, Test23, 4);
++					memcpy(cdr.Result, Test23, 8);
+ 					break;
+ 			}
+ 			no_busy_error = 1;
+@@ -953,11 +961,26 @@ void cdrInterrupt() {
+ 					cdr.Result[1] |= 0x10;
+ 				if (CdromId[0] == '\0')
+ 					cdr.Result[1] |= 0x80;
++				else if (stat.Type == 1)
++					cdr.Result[2] = 0x20; // CD-ROM XA
+ 			}
+ 			cdr.Result[0] |= (cdr.Result[1] >> 4) & 0x08;
+ 
+-			strncpy((char *)&cdr.Result[4], "PCSX", 4);
+-			cdr.Stat = Complete;
++			if (cdr.Result[0] & 0x08) {
++				memset(&cdr.Result[4], 0, 4);
++				cdr.Stat = DiskError;
++			} else {
++				cdr.Result[4] = 'S';
++				cdr.Result[5] = 'C';
++				cdr.Result[6] = 'E';
++				if (Config.PsxType == PSX_TYPE_PAL || CdromId[2] == 'E' || CdromId[2] == 'e')
++					cdr.Result[7] = 'E';
++				else if (CdromId[2] == 'P' || CdromId[2] == 'p')
++					cdr.Result[7] = 'I';
++				else
++					cdr.Result[7] = 'A';
++				cdr.Stat = Complete;
++			}
+ 			break;
+ 
+ 		case CdlReset:
+diff --git a/libpcsxcore/misc.c b/libpcsxcore/misc.c
+index 9754c3f1..0de4647f 100644
+--- a/libpcsxcore/misc.c
++++ b/libpcsxcore/misc.c
+@@ -189,7 +189,7 @@ int LoadCdrom() {
+ 					strncpy(exename, ptr, 255);
+ 					exename[255] = '\0';
+ 					ptr = exename;
+-					while (*ptr != '\0' && *ptr != '\r' && *ptr != '\n') ptr++;
++					while (*ptr != '\0' && *ptr != '\r' && *ptr != '\n' && *ptr != ' ' && *ptr != '\t') ptr++;
+ 					*ptr = '\0';
+ 					if (GetCdromFile(mdir, time, exename) == -1)
+ 						return -1;
+@@ -327,7 +327,7 @@ int CheckCdrom() {
+ 					strncpy(exename, ptr, 255);
+ 					exename[255] = '\0';
+ 					ptr = exename;
+-					while (*ptr != '\0' && *ptr != '\r' && *ptr != '\n') ptr++;
++					while (*ptr != '\0' && *ptr != '\r' && *ptr != '\n' && *ptr != ' ' && *ptr != '\t') ptr++;
+ 					*ptr = '\0';
+ 					if (GetCdromFile(mdir, time, exename) == -1)
+ 					 	return -1;		// main executable not found
+diff --git a/libpcsxcore/r3000a.c b/libpcsxcore/r3000a.c
+index affad3dc..e044cafc 100644
+--- a/libpcsxcore/r3000a.c
++++ b/libpcsxcore/r3000a.c
+@@ -278,7 +278,7 @@ void psxJumpTest() {
+ 
+ void psxExecuteBios() {
+ #ifdef PCSXR_CHIMERA
+-	u32 max_blocks = 2000000;
++	u32 max_blocks = 20000000;
+ 	while (psxRegs.pc != 0x80030000 && --max_blocks)
+ 		psxCpu->ExecuteBlock();
+ #else

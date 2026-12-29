@@ -285,7 +285,7 @@ ECL_EXPORT int Init(void)
 		Config.PsxType = PSX_TYPE_NTSC;
 	}
 
-	Config.SlowBoot = wbx_setting_bool("fast_boot", 0) ? FALSE : TRUE;
+	Config.SlowBoot = wbx_setting_bool("fast_boot", 1) ? FALSE : TRUE;
 	Config.SioIrq = wbx_setting_bool("sio_irq", 0) ? TRUE : FALSE;
 	Config.SpuIrq = wbx_setting_bool("spu_irq", 0) ? TRUE : FALSE;
 	Config.RCntFix = wbx_setting_bool("rcnt_fix", 0) ? TRUE : FALSE;

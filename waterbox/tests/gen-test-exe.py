@@ -530,15 +530,79 @@ def build_bios() -> bytes:
     bios[code_offset:code_offset + len(code)] = code
 
     # Trampoline installed at 0x80030000 (runs when fast_boot == false):
-    # writes 0x534C4F57 ("SLOW") to 0x80020104, then jumps to 0x80010000.
+    # 1. Writes 0x534C4F57 ("SLOW") to 0x80020104.
+    # 2. Exercises real PS1 BIOS CD-ROM startup queries via hardware I/O
+    #    (0x1F801800..0x1F801803):
+    #      - CdlID (0x1A): saves 8-byte response to 0x80020110..0x80020117
+    #        and second-response IRQ type (2=Complete, 5=DiskError) at 0x80020118.
+    #      - CdlTest (0x19, 0x22): saves region string bytes to 0x80020120..0x80020129.
+    # 3. Jumps to 0x80010000.
     tramp = MipsAsm(0x80030000)
+    tramp.lui(S0, 0x1F80)
     tramp.lui(T0, 0x8002)
     tramp.li32(T1, 0x534C4F57)
     tramp.sw(T1, 0x0104, T0)
+
+    # Clear pending CD-ROM IRQ / param FIFO and enable CD-ROM IRQs
+    tramp.ori(T1, ZERO, 1)
+    tramp.sb(T1, 0x1800, S0)       # index = 1
+    tramp.ori(T1, ZERO, 0x1F)
+    tramp.sb(T1, 0x1802, S0)       # Reg2 = 0x1F
+    tramp.ori(T1, ZERO, 0x47)
+    tramp.sb(T1, 0x1803, S0)       # ack IRQ + clear param FIFO
+
+    # Issue CdlID (0x1A)
+    tramp.sb(ZERO, 0x1800, S0)     # index = 0
+    tramp.ori(T1, ZERO, 0x1A)
+    tramp.sb(T1, 0x1801, S0)       # cmd = CdlID
+    tramp.ori(T1, ZERO, 1)
+    tramp.sb(T1, 0x1800, S0)       # index = 1
+
+    # Wait for INT3 (Acknowledge), consume 1st response byte, ack IRQ
+    tramp.label("wait_id_ack")
+    tramp.lbu(T2, 0x1803, S0)
+    tramp.andi(T2, T2, 0x07)
+    tramp.beq(T2, ZERO, "wait_id_ack")
+    tramp.lbu(T3, 0x1801, S0)
+    tramp.ori(T1, ZERO, 0x07)
+    tramp.sb(T1, 0x1803, S0)
+
+    # Wait for 2nd response (INT2 Complete or INT5 DiskError), read 8 bytes
+    tramp.label("wait_id_done")
+    tramp.lbu(T2, 0x1803, S0)
+    tramp.andi(T2, T2, 0x07)
+    tramp.beq(T2, ZERO, "wait_id_done")
+    tramp.sb(T2, 0x0118, T0)
+    for i in range(8):
+        tramp.lbu(T3, 0x1801, S0)
+        tramp.sb(T3, 0x0110 + i, T0)
+    tramp.ori(T1, ZERO, 0x07)
+    tramp.sb(T1, 0x1803, S0)
+
+    # Issue CdlTest (0x19) subcommand 0x22 (region string)
+    tramp.sb(ZERO, 0x1800, S0)     # index = 0
+    tramp.ori(T1, ZERO, 0x22)
+    tramp.sb(T1, 0x1802, S0)       # param[0] = 0x22
+    tramp.ori(T1, ZERO, 0x19)
+    tramp.sb(T1, 0x1801, S0)       # cmd = CdlTest
+    tramp.ori(T1, ZERO, 1)
+    tramp.sb(T1, 0x1800, S0)       # index = 1
+    tramp.label("wait_test22")
+    tramp.lbu(T2, 0x1803, S0)
+    tramp.andi(T2, T2, 0x07)
+    tramp.beq(T2, ZERO, "wait_test22")
+    for i in range(10):
+        tramp.lbu(T3, 0x1801, S0)
+        tramp.sb(T3, 0x0120 + i, T0)
+    tramp.ori(T1, ZERO, 0x07)
+    tramp.sb(T1, 0x1803, S0)
+    tramp.sb(ZERO, 0x1800, S0)
+
     tramp.li32(T2, 0x80010000)
     tramp.jr(T2)
     tramp_bytes = tramp.finish()
     tramp_offset = 0x0800
+    assert len(tramp_bytes) <= 0x800, f"trampoline too large: {len(tramp_bytes)}"
     bios[tramp_offset:tramp_offset + len(tramp_bytes)] = tramp_bytes
 
     # Bootstrap at 0xBFC00000:
