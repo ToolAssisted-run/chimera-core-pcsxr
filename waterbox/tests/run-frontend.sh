@@ -214,6 +214,22 @@ else
 	report "settings:region" PASS "region=pal arrived via Chimera, matches native PAL and differs from NTSC"
 fi
 
+# ---- 4b. CPU Emulation setting (dynarec on x86_64) arrives through Chimera ----
+if [ "$(uname -m)" = "x86_64" ]; then
+	settings_config "$work/settings.dyn.json" '{"bios_mode":"hle","cpu":"dynarec"}'
+	if ! native_dump "dyn" '{"bios_mode":"hle","cpu":"dynarec"}' 60; then
+		report "settings:cpu-dynarec" FAIL "native dynarec runner error (see tests/work/native.dyn.txt)"
+	elif ! run_frontend "dyn" "$work/settings.dyn.json" 60; then
+		report "settings:cpu-dynarec" FAIL "dynarec run did not report OK (see tests/work/dyn.log)"
+	elif ! cmp -s "$work/native.dyn.ram.bin" "$work/dyn.ram.bin"; then
+		report "settings:cpu-dynarec" FAIL "dynarec Main RAM differs from native dynarec reference"
+	elif ! cmp -s "$work/native.dyn.spu.bin" "$work/dyn.spu.bin"; then
+		report "settings:cpu-dynarec" FAIL "dynarec SPU RAM differs from native dynarec reference"
+	else
+		report "settings:cpu-dynarec" PASS "cpu=dynarec arrived via Chimera and matches native dynarec byte-for-byte"
+	fi
+fi
+
 # ---- 5. Memory callbacks (write + exec watches via Lua) ----
 settings_config "$work/settings.watch.json" '{"bios_mode":"hle"}'
 if ! run_frontend "watch" "$work/settings.watch.json" 10 "" "$rom" 1; then

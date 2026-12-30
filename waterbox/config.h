@@ -8,9 +8,9 @@
 #define MAXPATHLEN 4096
 #endif
 
-/* Always use the portable C MIPS R3000A interpreter for deterministic
- * execution across x86_64 and aarch64. */
-#ifndef NOPSXREC
+/* Enable the x86-64 dynamic recompiler on x86_64 builds; keep the portable
+ * C interpreter on other architectures (such as aarch64). */
+#if !defined(__x86_64__) && !defined(NOPSXREC)
 #define NOPSXREC 1
 #endif
 

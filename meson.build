@@ -23,9 +23,10 @@ if mb == ''
   endif
 endif
 
+enable_dynarec = host_machine.cpu_family() == 'x86_64'
+
 common_c_args = [
   '-DNDEBUG',
-  '-DNOPSXREC',
   '-DNO_RT_SHM',
   '-DPCSXR_CHIMERA',
   '-DPCSXR_HEADLESS',
@@ -36,6 +37,9 @@ common_c_args = [
   '-Wno-implicit-function-declaration',
   '-fomit-frame-pointer',
 ]
+if not enable_dynarec
+  common_c_args += ['-DNOPSXREC']
+endif
 
 # On aarch64 the guest builds with -ffp-contract=off; match it in the native
 # reference so FMA contraction never diverges between native and sandboxed runs.
@@ -63,7 +67,7 @@ miniz_lib = static_library('miniz',
   ],
 )
 
-# 2. PCSX-Reloaded core (portable C R3000A interpreter; no socket.c / debug.c)
+# 2. PCSX-Reloaded core (C R3000A interpreter + optional x86-64 dynarec; no socket.c / debug.c)
 pcsxcore_inc = include_directories('waterbox', pcsxr / 'libpcsxcore')
 pcsxcore_sources = files(
   pcsxr / 'libpcsxcore/psxbios.c',
@@ -94,6 +98,12 @@ pcsxcore_sources = files(
   pcsxr / 'libpcsxcore/pgxp_mem.c',
   pcsxr / 'libpcsxcore/pgxp_value.c',
 )
+if enable_dynarec
+  pcsxcore_sources += files(
+    pcsxr / 'libpcsxcore/ix86_64/iR3000A-64.c',
+    pcsxr / 'libpcsxcore/ix86_64/ix86-64.c',
+  )
+endif
 pcsxcore_lib = static_library('pcsxcore', pcsxcore_sources,
   include_directories: native_inc + [pcsxcore_inc],
   c_args: native_c_args,

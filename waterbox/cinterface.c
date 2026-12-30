@@ -263,6 +263,22 @@ ECL_EXPORT int Init(void)
 	Config.Mdec = FALSE;
 
 	/* ---- Read settings ---- */
+	char cpuMode[32] = "interpreter";
+	wbx_setting_str("cpu", cpuMode, sizeof cpuMode);
+	if (strcmp(cpuMode, "dynarec") == 0)
+	{
+#ifdef PSXREC
+		Config.Cpu = CPU_DYNAREC;
+#else
+		snprintf(g_loadError, sizeof g_loadError, "error.dynarec_unsupported");
+		return 0;
+#endif
+	}
+	else
+	{
+		Config.Cpu = CPU_INTERPRETER;
+	}
+
 	char biosMode[32] = "real";
 	wbx_setting_str("bios_mode", biosMode, sizeof biosMode);
 	g_biosHle = (strcmp(biosMode, "hle") == 0);
@@ -534,11 +550,12 @@ ECL_EXPORT int Init(void)
 	/* Initialize initial frame dimensions (320x240 NTSC / 320x256 PAL). */
 	pcsxr_video_present(Config.PsxType == PSX_TYPE_PAL);
 
-	fprintf(stderr, "pcsxr: booted %s (%s, %s BIOS, %s, P1=%d P2=%d)\n",
+	fprintf(stderr, "pcsxr: booted %s (%s, %s BIOS, %s, %s, P1=%d P2=%d)\n",
 		g_discs[0],
 		g_isExe ? "PS-EXE" : (CdromId[0] ? CdromId : "CD"),
 		Config.HLE ? "HLE" : "Real",
 		Config.PsxType == PSX_TYPE_PAL ? "PAL" : "NTSC",
+		Config.Cpu == CPU_DYNAREC ? "dynarec" : "interpreter",
 		g_pad1Type, g_pad2Type);
 
 	g_inited = 1;

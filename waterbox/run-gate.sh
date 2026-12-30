@@ -405,6 +405,110 @@ else
 	report "memcard:swap" FAIL "PS1 SIO memory card probe did not observe eject/reinsert/swap"
 fi
 
+# ---- 10c. x86-64 Dynarec (cpu=dynarec): equivalence, savestates, load-delay (chimera#898) ----
+dynw="$work/dynarec"
+mkdir -p "$dynw"
+cp "$wd/test.exe" "$dynw/"
+printf '{"disc":["test.exe"]}\n' > "$dynw/slots"
+printf '{"bios_mode":"hle","cpu":"dynarec"}\n' > "$dynw/settings"
+if [ "$(uname -m)" = "x86_64" ]; then
+	"$nat/run-native" "$dynw" --frames 60 --exercise 2>"$work/dyn.err" | digests > "$work/dyn.nat.txt"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 60 --exercise 2>>"$work/dyn.err" | digests > "$work/dyn.box.txt"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 60 --exercise 2>>"$work/dyn.err" | turboDigests > "$work/dyn.tnorm.txt"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 60 --exercise --turbo 2>>"$work/dyn.err" | turboDigests > "$work/dyn.trb.txt"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 60 --exercise --rerecord 2>>"$work/dyn.err" | digests > "$work/dyn.rr.txt"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 60 2>>"$work/dyn.err" | domainDigests > "$work/dyn.idle.dom.txt"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 30 --save-state "$work/dyn.s30.bin" >/dev/null 2>>"$work/dyn.err"
+	"$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 30 --load-state "$work/dyn.s30.bin" 2>>"$work/dyn.err" | domainDigests > "$work/dyn.xp.dom.txt"
+	if ! cmp -s "$work/dyn.nat.txt" "$work/dyn.box.txt"; then
+		report "cpu:dynarec" FAIL "native vs sandbox differed: $(diff "$work/dyn.nat.txt" "$work/dyn.box.txt" | tr '\n' ' ' | head -c 160)"
+	elif ! cmp -s "$work/dyn.tnorm.txt" "$work/dyn.trb.txt"; then
+		report "cpu:dynarec" FAIL "turbo vs draw differed under dynarec"
+	elif ! cmp -s "$work/dyn.box.txt" "$work/dyn.rr.txt"; then
+		report "cpu:dynarec" FAIL "per-frame rerecord differed under dynarec"
+	elif ! cmp -s "$work/dyn.idle.dom.txt" "$work/dyn.xp.dom.txt"; then
+		report "cpu:dynarec" FAIL "cross-process savestate load differed under dynarec"
+	else
+		# Verify real BIOS disc boot under dynarec and MIPS load-delay difference
+		# (load followed immediately by addiu on the same register without a NOP:
+		# interpreter emulates the R3000A load delay slot -> 0x11; dynarec applies
+		# the load immediately -> 0x41, matching upstream PCSX-R 1.9.95 default).
+		dynd="$work/dyn_disc"
+		mkdir -p "$dynd"
+		cp "$dr/game.cue" "$dr/game.bin" "$dr/bios" "$dr/slots" "$dynd/"
+		printf '{"bios_mode":"real","cpu":"dynarec"}\n' > "$dynd/settings"
+		"$nat/run-native" "$dynd" --frames 30 2>>"$work/dyn.err" | digests > "$work/dynd.nat.txt"
+		"$nat/run-wbx" "$gst/core.wbx" "$dynd" --frames 30 2>>"$work/dyn.err" | digests > "$work/dynd.box.txt"
+		dynld="$work/dyn_ld"
+		mkdir -p "$dynld"
+		python3 - "$dynld/ld.exe" <<'PYLD'
+import struct, sys
+# Minimal PS-X EXE at 0x80010000:
+#   lui  s0, 0x1F80          ; I/O base
+#   lui  s1, 0x8002          ; state RAM
+#   ori  t0, zero, 0x40
+#   sw   t0, 0x100(s1)       ; [0x80020100] = 0x40
+#   ori  v0, zero, 0x10      ; v0 = 0x10
+#   lw   v0, 0x100(s1)       ; load 0x40 into v0 (NO NOP!)
+#   addiu v0, v0, 1          ; load-delay slot: interpreter -> 0x11, dynarec -> 0x41
+#   sw   v0, 0x104(s1)       ; [0x80020104] = result
+#   loop: j loop; nop
+ZERO, V0, T0, S0, S1 = 0, 2, 8, 16, 17
+words = [
+    (0x0F << 26) | (S0 << 16) | 0x1F80,
+    (0x0F << 26) | (S1 << 16) | 0x8002,
+    (0x0D << 26) | (ZERO << 21) | (T0 << 16) | 0x0040,
+    (0x2B << 26) | (S1 << 21) | (T0 << 16) | 0x0100,
+    (0x0D << 26) | (ZERO << 21) | (V0 << 16) | 0x0010,
+    (0x23 << 26) | (S1 << 21) | (V0 << 16) | 0x0100,
+    (0x09 << 26) | (V0 << 21) | (V0 << 16) | 0x0001,
+    (0x2B << 26) | (S1 << 21) | (V0 << 16) | 0x0104,
+    (0x02 << 26) | ((0x80010020 >> 2) & 0x03FFFFFF),
+    0x00000000,
+]
+code = b"".join(struct.pack("<I", w) for w in words)
+code = code.ljust(2048, b"\x00")
+hdr = bytearray(2048)
+hdr[0:8] = b"PS-X EXE"
+struct.pack_into("<I", hdr, 0x10, 0x80010000) # pc0
+struct.pack_into("<I", hdr, 0x18, 0x80010000) # t_addr
+struct.pack_into("<I", hdr, 0x1C, len(code))  # t_size
+struct.pack_into("<I", hdr, 0x30, 0x801FFF00) # s_addr
+open(sys.argv[1], "wb").write(bytes(hdr) + code)
+PYLD
+		printf '{"disc":["ld.exe"]}\n' > "$dynld/slots"
+		printf '{"bios_mode":"hle","cpu":"interpreter"}\n' > "$dynld/settings"
+		"$nat/run-wbx" "$gst/core.wbx" "$dynld" --frames 2 --dump-domain "Main RAM" "$work/dynld.int.ram" >/dev/null 2>>"$work/dyn.err"
+		printf '{"bios_mode":"hle","cpu":"dynarec"}\n' > "$dynld/settings"
+		"$nat/run-wbx" "$gst/core.wbx" "$dynld" --frames 2 --dump-domain "Main RAM" "$work/dynld.dyn.ram" >/dev/null 2>>"$work/dyn.err"
+		"$nat/run-native" "$dynld" --frames 2 --dump-domain "Main RAM" "$work/dynld.nat.ram" >/dev/null 2>>"$work/dyn.err"
+		if ! grep -q '^frames=30$' "$work/dynd.box.txt" || ! cmp -s "$work/dynd.nat.txt" "$work/dynd.box.txt"; then
+			report "cpu:dynarec" FAIL "Real BIOS disc dynarec failed or native vs sandbox differed"
+		elif ! python3 - "$work/dynld.int.ram" "$work/dynld.dyn.ram" "$work/dynld.nat.ram" <<'PYLDCHK'
+import struct, sys
+v_int = struct.unpack_from("<I", open(sys.argv[1], "rb").read(), 0x20104)[0]
+v_dyn = struct.unpack_from("<I", open(sys.argv[2], "rb").read(), 0x20104)[0]
+v_nat = struct.unpack_from("<I", open(sys.argv[3], "rb").read(), 0x20104)[0]
+assert v_int == 0x11, f"interpreter load-delay expected 0x11, got {v_int:#x}"
+assert v_dyn == 0x41, f"dynarec immediate-load expected 0x41, got {v_dyn:#x}"
+assert v_nat == 0x41, f"native dynarec expected 0x41, got {v_nat:#x}"
+PYLDCHK
+		then
+			report "cpu:dynarec" FAIL "load-delay check failed (dynarec did not run or diverged)"
+		else
+			report "cpu:dynarec" PASS "x86-64 dynarec: native == sandbox == turbo == rerecord == cross-process, Real BIOS disc, and load-delay check (int=0x11, dyn=0x41)"
+		fi
+	fi
+else
+	if "$nat/run-wbx" "$gst/core.wbx" "$dynw" --frames 1 >/dev/null 2>"$work/dyn.err"; then
+		report "cpu:dynarec" FAIL "cpu=dynarec unexpectedly succeeded on $(uname -m)"
+	elif ! grep -q "error.dynarec_unsupported" "$work/dyn.err"; then
+		report "cpu:dynarec" FAIL "cpu=dynarec returned wrong error on $(uname -m): $(cat "$work/dyn.err")"
+	else
+		report "cpu:dynarec" PASS "cpu=dynarec cleanly rejected with error.dynarec_unsupported on $(uname -m)"
+	fi
+fi
+
 # ---- 11. Optional commercial PS1 disc + real BIOS check (local only) ----
 if [ -n "${CHIMERA_PS1_BIOS:-}" ] && [ -f "${CHIMERA_PS1_BIOS:-}" ] \
 	&& [ -n "${CHIMERA_PS1_DISC:-}" ] && [ -f "${CHIMERA_PS1_DISC:-}" ]; then

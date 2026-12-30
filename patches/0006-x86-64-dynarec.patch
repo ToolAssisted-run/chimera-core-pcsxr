@@ -1,0 +1,120 @@
+diff --git a/libpcsxcore/ix86_64/iR3000A-64.c b/libpcsxcore/ix86_64/iR3000A-64.c
+index f1b1416b..8e1b6c52 100644
+--- a/libpcsxcore/ix86_64/iR3000A-64.c
++++ b/libpcsxcore/ix86_64/iR3000A-64.c
+@@ -378,6 +378,9 @@ static void iBranch(u32 branchPC, int savectx) {
+ 
+ 	StackRes();
+ 
++#ifdef PCSXR_CHIMERA
++	RET();
++#else
+ 	// maybe just happened an interruption, check so
+ 	CMP32ItoM((uptr)&psxRegs.pc, branchPC);
+ 	j8Ptr[1] = JE8(0);
+@@ -395,6 +398,7 @@ static void iBranch(u32 branchPC, int savectx) {
+ 	x86SetJ8(j8Ptr[2]);
+ 	//JMP32R(EAX);
+ 	JMPR(EAX);
++#endif
+ 
+ 	pc-= 4;
+ 	if (savectx) {
+@@ -516,7 +520,7 @@ static void recRecompile();
+ static int recInit() {
+ 	int i;
+ 
+-	psxRecLUT = (uptr*) malloc(0x010000 * sizeof(uptr));
++	psxRecLUT = (uptr*) calloc(0x010000, sizeof(uptr));
+ 
+ 	recMem = mmap(0,
+ 		RECMEM_SIZE + PTRMULT*0x1000,
+@@ -527,7 +531,8 @@ static int recInit() {
+ 		PROT_WRITE | PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+ 	recROM = &recRAM[0x200000*PTRMULT];
+ 
+-	if (recRAM == NULL || recROM == NULL || recMem == NULL || psxRecLUT == NULL) {
++	if (recRAM == NULL || recRAM == MAP_FAILED || recROM == NULL ||
++		recMem == NULL || recMem == MAP_FAILED || psxRecLUT == NULL) {
+ 		SysMessage("Error allocating memory"); return -1;
+ 	}
+ 	memset(recMem, 0, RECMEM_SIZE);
+@@ -540,8 +545,10 @@ static int recInit() {
+ 
+ 	for (i=0; i<0x08; i++) psxRecLUT[i + 0xbfc0] = (uptr)&recROM[PTRMULT*(i << 16)];
+ 
++#ifndef PCSXR_CHIMERA
+     //x86Init();
+     cpudetectInit();
++#endif
+ 
+ 	return 0;
+ }
+@@ -574,6 +581,13 @@ static void recError() {
+ 	void (*recFunc)();
+ 	uptr *p;
+ 
++#ifdef PCSXR_CHIMERA
++	if (!psxRecLUT || !psxRecLUT[psxRegs.pc >> 16]) {
++		recError();
++		return;
++	}
++#endif
++
+ 	p = (uptr *)PC_REC(psxRegs.pc);
+ 	// if (!p) { recError(); return; }
+ 
+@@ -606,7 +620,25 @@ static void recExecuteBlock() {
+ }
+ 
+ static void recClear(u32 Addr, u32 Size) {
++#ifdef PCSXR_CHIMERA
++	u32 bank;
++	u32 off;
++	if (!psxRecLUT || Size == 0) return;
++	bank = Addr >> 16;
++	off = Addr & 0xfffcu;
++	while (Size > 0) {
++		u32 wordsInBank = (0x10000u - off) / 4u;
++		u32 chunk = Size < wordsInBank ? Size : wordsInBank;
++		if (chunk == 0) chunk = 1;
++		if (psxRecLUT[bank])
++			memset((void *)(psxRecLUT[bank] + PTRMULT * off), 0, chunk * sizeof(uptr));
++		Size -= chunk;
++		bank = (bank + 1) & 0xffffu;
++		off = 0;
++	}
++#else
+ 	memset((void *)PC_REC(Addr), 0, Size * sizeof(uptr));
++#endif
+ }
+ 
+ static void recNULL() {
+@@ -2985,7 +3017,11 @@ static void recRFE() {
+ static void recHLE() {
+ 	iFlushRegs();
+ 
++#ifdef PCSXR_CHIMERA
++	CALLFunc((uptr)psxHLEt[psxRegs.code & 0x07]);
++#else
+ 	CALLFunc((uptr)psxHLEt[psxRegs.code & 0xffff]);
++#endif
+ 	branch = 2;
+ 	iRet();
+ }
+diff --git a/libpcsxcore/ix86_64/ix86-64.h b/libpcsxcore/ix86_64/ix86-64.h
+index 55c0f381..2e820f17 100644
+--- a/libpcsxcore/ix86_64/ix86-64.h
++++ b/libpcsxcore/ix86_64/ix86-64.h
+@@ -66,7 +66,11 @@
+ #define R14 14
+ #define R15 15
+ 
++#ifdef PCSXR_CHIMERA
++#define X86_TEMP R11 // caller-saved scratch register unused by iR3000A-64.c (RAX clobbers EAX when !SPTR32)
++#else
+ #define X86_TEMP RAX // don't allocate anything
++#endif
+ 
+ #ifdef _MSC_VER
+ extern x86IntRegType g_x86savedregs[8];
